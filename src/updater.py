@@ -221,6 +221,34 @@ def _package_asset_name(version: str) -> str:
     return f"AutoRAWCompressor-{version.replace(' ', '_')}.zip"
 
 
+def update_cache_dir() -> Path:
+    """Кэш скачивания/распаковки — в профиле пользователя (не в Program Files)."""
+    path = user_config_dir() / "_update_cache"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _app_root_writable() -> bool:
+    root = app_root()
+    probe = root / "_update_write_test.tmp"
+    try:
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _prefer_msi_for_update() -> bool:
+    """MSI с UAC — для установок в Program Files, куда обычный пользователь не пишет."""
+    if not getattr(sys, "frozen", False) or sys.platform != "win32":
+        return False
+    root = app_root()
+    if "WindowsApps" in root.as_posix():
+        return False
+    return not _app_root_writable()
+
+
 def parse_version(value: str) -> tuple[tuple[int, ...], str]:
     raw = value.strip().lstrip("vV")
     if not raw:
@@ -248,12 +276,15 @@ def is_newer_version(latest: str, current: str) -> bool:
     return ln > cn
 
 
-def _pick_update_asset(release: dict) -> dict | None:
+def _pick_update_asset(release: dict, *, prefer_msi: bool = False) -> dict | None:
     assets = release.get("assets") or []
 
     def score(asset: dict) -> tuple[int, int, int]:
         name = str(asset.get("name", "")).lower()
-        ext_pref = 2 if name.endswith(".zip") else 1 if name.endswith(".msi") else 0
+        if prefer_msi:
+            ext_pref = 2 if name.endswith(".msi") else 1 if name.endswith(".zip") else 0
+        else:
+            ext_pref = 2 if name.endswith(".zip") else 1 if name.endswith(".msi") else 0
         name_pref = 2 if "autoraw" in name else 1 if "compressor" in name else 0
         return ext_pref, name_pref, int(asset.get("size") or 0)
 
@@ -283,7 +314,7 @@ def _version_from_release(release: dict, asset: dict | None) -> str:
     if asset:
         name = str(asset.get("name", ""))
         m = re.search(
-            r"AutoRAWCompressor[-_.]([\d.]+(?:\.[A-Za-z][\w]*)?)\.zip",
+            r"AutoRAWCompressor[-_.]([\d.]+(?:\.[A-Za-z][\w]*)?)\.(?:zip|msi)",
             name,
             re.IGNORECASE,
         )
@@ -344,10 +375,11 @@ def fetch_latest_update(token: str | None = None) -> UpdateInfo | None:
         return None
 
     current = version_string()
+    prefer_msi = _prefer_msi_for_update()
     for release in releases:
         if release.get("draft"):
             continue
-        asset = _pick_update_asset(release)
+        asset = _pick_update_asset(release, prefer_msi=prefer_msi)
         latest_ver = _version_from_release(release, asset)
         if not is_newer_version(latest_ver, current):
             continue
@@ -374,12 +406,13 @@ def can_self_update() -> tuple[bool, str]:
         return False, "Автоустановка доступна только в собранной версии (exe)."
     if "WindowsApps" in root.as_posix():
         return False, "Установка через MSIX не поддерживает автообновление файлов. Скачайте новый пакет вручную."
-    probe = root / "_update_write_test.tmp"
-    try:
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink(missing_ok=True)
-    except OSError:
-        return False, f"Нет прав на запись в папку приложения:\n{root}"
+    if not _app_root_writable():
+        return (
+            False,
+            f"Нет прав на запись в папку приложения:\n{root}\n\n"
+            "Скачайте MSI-установщик с GitHub — Windows запросит разрешение один раз "
+            f"(UAC), без ручного «запуск от администратора».\n{RELEASES_PAGE}",
+        )
     return True, ""
 
 
@@ -563,7 +596,7 @@ def _write_apply_script(*, stage_dir: Path, target_dir: Path, pid: int, exe_name
     log_path = user_config_dir() / "apply_update.log"
     stage = str(stage_dir.resolve())
     target = str(target_dir.resolve())
-    cache_dir = str((target_dir / "_update_cache").resolve())
+    cache_dir = str(update_cache_dir().resolve())
     # ui_config.json и секреты не перезаписываем
     content = f"""@echo off
 setlocal EnableExtensions
@@ -698,7 +731,7 @@ def run_update(
         raise RuntimeError(reason)
 
     token = (token or github_download_token()).strip()
-    cache = app_root() / "_update_cache"
+    cache = update_cache_dir()
     if cache.exists():
         shutil.rmtree(cache, ignore_errors=True)
     cache.mkdir(parents=True, exist_ok=True)
