@@ -34,6 +34,7 @@ Desktop.ini
 
 # Локальные настройки и секреты Zona (не коммитить)
 /src/builtin_github_read_token.py
+/src/builtin_zona_token.py
 /ui_config.json
 /src/zona/data.dat
 /zona/data.dat

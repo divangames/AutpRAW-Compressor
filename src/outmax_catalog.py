@@ -16,7 +16,10 @@ from typing import Callable
 
 from app_paths import user_config_dir
 
-DEFAULT_PARSER_URLS = ["https://outmaxshop.com/yml/all_new.yml"]
+DEFAULT_PARSER_URLS = [
+    "https://outmaxshop.com/yml/all_new.yml",
+    "https://bizoutmax.ru/price/export/cloud.yml",
+]
 OUTMAX_YML_URL = DEFAULT_PARSER_URLS[0]
 _USER_AGENT = "Mozilla/5.0 (compatible; AutoRAW/1.0)"
 _CACHE_FILE = "outmax_catalog.json"

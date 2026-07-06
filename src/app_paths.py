@@ -48,6 +48,7 @@ def _merge_config_dict(current: dict, other: dict) -> tuple[dict, bool]:
         "user_name",
         "zona_chat_id",
         "zona_enabled",
+        "feedback_contact",
         "outmax_label_products",
         "outmax_parser_urls",
     ):
@@ -109,8 +110,12 @@ def ensure_ui_config() -> Path:
             "user_name": "Иван",
             "zona_chat_id": "",
             "zona_enabled": False,
+            "feedback_contact": "",
             "outmax_label_products": False,
-            "outmax_parser_urls": ["https://outmaxshop.com/yml/all_new.yml"],
+            "outmax_parser_urls": [
+                "https://outmaxshop.com/yml/all_new.yml",
+                "https://bizoutmax.ru/price/export/cloud.yml",
+            ],
         },
     )
     return path

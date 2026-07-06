@@ -67,6 +67,18 @@ from updater import (
     github_token_missing_message,
     run_update,
 )
+from feedback_service import (
+    FEEDBACK_TITLES,
+    FeedbackContext,
+    FeedbackPayload,
+    FeedbackType,
+    attachments_from_clipboard,
+    collect_system_specs,
+    flush_pending_queue,
+    load_feedback_contact,
+    save_feedback_contact,
+    submit_feedback,
+)
 from autoraw_crop import (
     CANVAS_SIZE,
     LAYOUT_RULES,
@@ -411,6 +423,8 @@ DROPLET_RUN_ORDER = (
     "02-03-04-08_drop.exe",
     "05-06-07_drop.exe",
 )
+RAW_PNG_TIMEOUT_S = 180.0
+RAW_PNG_STABLE_QUIET_S = 2.0
 
 
 @dataclass
@@ -1527,6 +1541,7 @@ class AutoRawGui(tk.Tk):
         self.after(500, self._start_sysmon)
         self.after(800, self._start_outmax_refresh)
         self.after(2000, self._startup_update_check)
+        self.after(4000, self._flush_feedback_queue)
 
         if initial_folder:
             self.add_folders([initial_folder])
@@ -2134,6 +2149,18 @@ class AutoRawGui(tk.Tk):
             widget = widget.master  # type: ignore[assignment]
         return False
 
+    def _ensure_global_click_handler(self) -> None:
+        """Bind a single global <Button-1> handler that closes open menus on outside clicks."""
+        if getattr(self, "_menu_global_click_bound", False):
+            return
+        self._menu_global_click_bound = True
+
+        def _on_global_click(event: tk.Event) -> None:
+            if self._menu_popups and not self._widget_inside_menu_popup(event.widget):
+                self._close_custom_menus()
+
+        self.bind_all("<Button-1>", _on_global_click, add="+")
+
     def _show_custom_menu(
         self,
         anchor: tk.Widget,
@@ -2145,6 +2172,8 @@ class AutoRawGui(tk.Tk):
     ) -> tk.Toplevel:
         """Cursor-like dark dropdown without native Windows white borders."""
         self._close_custom_menus(level)
+        if level == 0:
+            self._ensure_global_click_handler()
 
         popup = tk.Toplevel(self)
         popup.overrideredirect(True)
@@ -2521,6 +2550,9 @@ class AutoRawGui(tk.Tk):
             dict(label="Управление и горячие клавиши", shortcut="F1", command=self.show_hotkeys),
             dict(separator=True),
             dict(label="Проверить обновление…", command=self.check_updates),
+            dict(separator=True),
+            dict(label="Сообщить об ошибке…", command=lambda: self.show_feedback(FeedbackType.BUG)),
+            dict(label="Предложить улучшение…", command=lambda: self.show_feedback(FeedbackType.FEATURE)),
             dict(separator=True),
             dict(label="Инструкция", command=self.show_manual),
             dict(label="Что изменилось", command=self.show_changelog),
@@ -3057,10 +3089,20 @@ class AutoRawGui(tk.Tk):
         self._close_banner_toast()
 
         toast_w, hero_h = 380, 210
-        body_h = 176 if secondary_text else 148
-        toast_h = hero_h + body_h
         margin = 14
         corner_r = 14
+
+        # Dynamic body height based on actual content
+        n_detail_lines = max(1, len(detail.splitlines())) if detail else 1
+        _header_h = 48   # APP_NAME + top padding
+        _title_h  = 42   # bold title + spacing
+        _detail_h = n_detail_lines * 20
+        _btn_h    = 58 if secondary_text else 50
+        body_h = _header_h + _title_h + _detail_h + _btn_h
+        # Enforce comfortable minimums
+        body_h = max(body_h, 180 if secondary_text else 150)
+
+        toast_h = hero_h + body_h
 
         win = tk.Toplevel(self)
         win.overrideredirect(True)
@@ -3096,25 +3138,27 @@ class AutoRawGui(tk.Tk):
             else:
                 self._close_banner_toast()
 
+        # ── Modern close button ──────────────────────────────────────
         close_btn = tk.Label(
             hero,
-            text="✕",
-            fg="#ffffff",
-            bg="#000000",
-            font=("Segoe UI", 10, "bold"),
-            padx=6,
+            text="×",
+            fg="#c8c8c8",
+            bg="#242424",
+            font=("Segoe UI", 13, "bold"),
+            padx=7,
             pady=2,
             cursor="hand2",
         )
-        hero.create_window(toast_w - 14, 14, window=close_btn, anchor=tk.NE)
+        hero.create_window(toast_w - 10, 10, window=close_btn, anchor=tk.NE)
+        close_btn.bind("<Enter>", lambda _e: close_btn.configure(bg="#c0392b", fg="#ffffff"))
+        close_btn.bind("<Leave>", lambda _e: close_btn.configure(bg="#242424", fg="#c8c8c8"))
         close_btn.bind("<Button-1>", _close)
 
-        body = tk.Frame(shell, bg="#1a1a1a", width=toast_w, height=body_h)
-        body.pack(fill=tk.BOTH, expand=True)
-        body.pack_propagate(False)
+        body = tk.Frame(shell, bg="#1a1a1a", width=toast_w)
+        body.pack(fill=tk.X)
 
         head = tk.Frame(body, bg="#1a1a1a")
-        head.pack(fill=tk.X, padx=16, pady=(14, 0))
+        head.pack(fill=tk.X, padx=16, pady=(12, 0))
         tk.Label(
             head,
             text=APP_NAME,
@@ -3130,7 +3174,7 @@ class AutoRawGui(tk.Tk):
             fg="#ffffff",
             font=("Segoe UI", 13, "bold"),
             anchor="w",
-        ).pack(fill=tk.X, padx=16, pady=(10, 4))
+        ).pack(fill=tk.X, padx=16, pady=(8, 4))
 
         tk.Label(
             body,
@@ -3140,10 +3184,11 @@ class AutoRawGui(tk.Tk):
             font=("Segoe UI", 10),
             justify=tk.LEFT,
             anchor="w",
+            wraplength=toast_w - 32,
         ).pack(fill=tk.X, padx=16)
 
         btn_row = tk.Frame(body, bg="#1a1a1a")
-        btn_row.pack(fill=tk.X, padx=16, pady=(10, 12))
+        btn_row.pack(fill=tk.X, padx=16, pady=(10, 14))
 
         def _primary(_event: tk.Event | None = None) -> None:
             on_primary()
@@ -3159,20 +3204,20 @@ class AutoRawGui(tk.Tk):
             *,
             accent: bool = False,
         ) -> tk.Label:
-            bg = "#252525" if accent else "#1a1a1a"
-            fg = "#d0d0d0" if accent else "#7a7a7a"
+            bg = "#2e2e2e" if accent else "#1a1a1a"
+            fg = "#e0e0e0" if accent else "#7a7a7a"
             btn = tk.Label(
                 parent,
                 text=text,
                 bg=bg,
                 fg=fg,
                 font=("Segoe UI", 9),
-                padx=10,
-                pady=3,
+                padx=12,
+                pady=5,
                 cursor="hand2",
             )
-            hover_bg = "#303030" if accent else "#222222"
-            hover_fg = "#ffffff" if accent else "#a8a8a8"
+            hover_bg = "#3a3a3a" if accent else "#242424"
+            hover_fg = "#ffffff"
 
             def _enter(_e: tk.Event) -> None:
                 btn.configure(bg=hover_bg, fg=hover_fg)
@@ -3193,7 +3238,9 @@ class AutoRawGui(tk.Tk):
         else:
             _subtle_btn(btn_row, primary_text, _primary).pack(anchor="w")
 
-        self.update_idletasks()
+        win.update_idletasks()
+        actual_h = shell.winfo_reqheight()
+        toast_h = max(toast_h, actual_h)
         x, y = self._toast_workarea_xy(toast_w, toast_h, margin)
         win.geometry(f"{toast_w}x{toast_h}+{x}+{y}")
         self.after(30, lambda: self._apply_toast_round_corners(win, toast_w, toast_h, corner_r))
@@ -5474,7 +5521,7 @@ class AutoRawGui(tk.Tk):
 
         bot_url   = zona.get("URL",   "@ZonaDeck_bot")
         has_token = bool(zona.get("TOKEN", "").strip())
-        default_chat = zona.get("ID", "")  # default group from data.dat
+        default_chat = zona.get("ID", "")
 
         win = tk.Toplevel(self)
         win.title("Уведомления от Zona")
@@ -5494,7 +5541,7 @@ class AutoRawGui(tk.Tk):
         tk.Label(bot_frame, text="Бот Zona", bg=FIG_PANEL, fg=FIG_TEXT,
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
         tk.Label(bot_frame,
-                 text=f"{bot_url}  —  {'токен загружен ✓' if has_token else '⚠ data.dat не найден'}",
+                 text=f"{bot_url}  —  {'токен загружен ✓' if has_token else '⚠ токен не настроен'}",
                  bg=FIG_PANEL, fg=FIG_ACCENT if has_token else "#ef4444",
                  font=("Segoe UI", 9)).pack(anchor="w", pady=(2, 0))
         tk.Label(bot_frame,
@@ -5541,7 +5588,7 @@ class AutoRawGui(tk.Tk):
             chat_id = e_chat.get().strip()
             token   = zona.get("TOKEN", "").strip()
             if not token:
-                status_var.set("⚠  data.dat не найден или пуст")
+                status_var.set("⚠  Токен бота не настроен")
                 return
             if not chat_id:
                 status_var.set("⚠  Введите ID группы")
@@ -5591,6 +5638,358 @@ class AutoRawGui(tk.Tk):
         ttk.Button(btn_frame, text="Отмена",    command=win.destroy).pack(side=tk.LEFT)
 
         win.columnconfigure(0, weight=1)
+
+    def _feedback_context(self) -> FeedbackContext:
+        cfg = _load_config()
+        folder_text: str | None = None
+        frame_text: str | None = None
+        if self.selected_folder is not None:
+            folder_text = str(self.selected_folder)
+        state = self.current()
+        if state is not None:
+            frame_text = state.frame
+        return FeedbackContext(
+            user_name=str(cfg.get("user_name", "")).strip(),
+            selected_folder=folder_text,
+            current_frame=frame_text,
+            export_mode=self._export_mode_choice,
+            load_mode=self._load_mode_choice,
+            system_specs=collect_system_specs(),
+        )
+
+    def _flush_feedback_queue(self) -> None:
+        def _worker() -> None:
+            sent = flush_pending_queue()
+            if sent > 0:
+                self.after(
+                    0,
+                    lambda n=sent: self.set_progress(
+                        self.progress_var.get(),
+                        f"Отправлено отложенных сообщений: {n}",
+                    ),
+                )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def show_feedback(self, feedback_type: FeedbackType) -> None:
+        """Диалог обратной связи — отправка разработчикам через Telegram."""
+        title = FEEDBACK_TITLES.get(feedback_type, "Обратная связь")
+        win = tk.Toplevel(self)
+        win.title(title)
+        win.geometry("540x640")
+        win.resizable(False, False)
+        win.configure(bg=FIG_BG)
+        win.transient(self)
+        win.grab_set()
+        win.focus_set()
+        self._prepare_dialog_window(win)
+
+        pad = dict(padx=20)
+        hint = (
+            "Опишите проблему: что делали, что ожидали и что произошло."
+            if feedback_type is FeedbackType.BUG
+            else "Опишите идею или улучшение, которое хотели бы видеть в программе."
+        )
+
+        tk.Label(
+            win, text=title, bg=FIG_BG, fg=FIG_TEXT,
+            font=("Segoe UI", 11, "bold"), anchor="w",
+        ).grid(row=0, column=0, sticky="w", pady=(16, 4), **pad)
+        tk.Label(
+            win, text=hint, bg=FIG_BG, fg=FIG_TEXT2,
+            font=("Segoe UI", 9), wraplength=480, justify=tk.LEFT, anchor="w",
+        ).grid(row=1, column=0, sticky="ew", pady=(0, 10), **pad)
+
+        tk.Label(
+            win, text="Сообщение:", bg=FIG_BG, fg=FIG_TEXT,
+            font=("Segoe UI", 9), anchor="w",
+        ).grid(row=2, column=0, sticky="w", **pad)
+
+        text_frame = tk.Frame(win, bg=FIG_BORDER)
+        text_frame.grid(row=3, column=0, sticky="ew", **pad)
+        text_box = tk.Text(
+            text_frame,
+            height=7,
+            wrap=tk.WORD,
+            bg=FIG_INPUT,
+            fg=FIG_TEXT,
+            insertbackground=FIG_TEXT,
+            relief="flat",
+            borderwidth=0,
+            padx=10,
+            pady=8,
+            font=("Segoe UI", 10),
+        )
+        text_box.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+        text_box.focus_set()
+
+        tk.Label(
+            win, text="Контакт для ответа (Telegram, email):", bg=FIG_BG, fg=FIG_TEXT,
+            font=("Segoe UI", 9), anchor="w",
+        ).grid(row=4, column=0, sticky="w", pady=(12, 2), **pad)
+        contact_var = tk.StringVar(value=load_feedback_contact())
+        e_contact = ttk.Entry(win, textvariable=contact_var, font=("Segoe UI", 10))
+        e_contact.grid(row=5, column=0, sticky="ew", **pad)
+        self._bind_entry_editing(e_contact)
+
+        status_var = tk.StringVar(value="")
+        attach_count_var = tk.StringVar(value="Нет вложений")
+        attach_paths: list[Path] = []
+        thumb_photos: list[ImageTk.PhotoImage] = []
+
+        thumb_wrap = tk.Frame(win, bg=FIG_BG)
+        thumb_wrap.grid(row=7, column=0, sticky="ew", pady=(8, 0), **pad)
+        tk.Label(
+            thumb_wrap, text="Вложения:", bg=FIG_BG, fg=FIG_TEXT2,
+            font=("Segoe UI", 8), anchor="w",
+        ).pack(anchor="w")
+        thumb_canvas = tk.Canvas(thumb_wrap, bg=FIG_PANEL, height=92, highlightthickness=1, highlightbackground=FIG_BORDER)
+        thumb_canvas.pack(fill=tk.X, pady=(4, 0))
+        thumb_inner = tk.Frame(thumb_canvas, bg=FIG_PANEL)
+        thumb_window = thumb_canvas.create_window((0, 0), window=thumb_inner, anchor=tk.NW)
+
+        def _sync_thumb_scroll(_event: tk.Event | None = None) -> None:
+            thumb_canvas.configure(scrollregion=thumb_canvas.bbox("all"))
+            thumb_canvas.itemconfigure(thumb_window, width=max(thumb_canvas.winfo_width(), 1))
+
+        thumb_inner.bind("<Configure>", _sync_thumb_scroll)
+        thumb_canvas.bind("<Configure>", _sync_thumb_scroll)
+
+        attach_row = tk.Frame(win, bg=FIG_BG)
+        attach_row.grid(row=6, column=0, sticky="ew", pady=(10, 0), **pad)
+        ttk.Button(
+            attach_row,
+            text="📎  Выбрать файлы…",
+            command=lambda: self._feedback_pick_files(attach_paths, thumb_photos, thumb_inner, attach_count_var, status_var),
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(
+            attach_row,
+            text="📋  Вставить скрин",
+            command=lambda: self._feedback_paste_images(
+                win, attach_paths, thumb_photos, thumb_inner, attach_count_var, status_var, text_box,
+            ),
+        ).pack(side=tk.LEFT)
+        tk.Label(
+            attach_row, textvariable=attach_count_var, bg=FIG_BG, fg=FIG_TEXT2,
+            font=("Segoe UI", 8), anchor="w",
+        ).pack(side=tk.LEFT, padx=(10, 0))
+
+        tk.Label(
+            win,
+            text="Ctrl+V — вставить скрин(ы) из буфера · можно несколько",
+            bg=FIG_BG, fg=FIG_TEXT2, font=("Segoe UI", 8), anchor="w",
+        ).grid(row=8, column=0, sticky="w", pady=(4, 0), **pad)
+
+        def _paste_event(event: tk.Event) -> str | None:
+            # Не перехватываем Entry-виджеты (поле контакта)
+            if isinstance(event.widget, (tk.Entry, ttk.Entry)):
+                return None
+
+            is_textbox = isinstance(event.widget, tk.Text)
+
+            # Откладываем чтение буфера: Tkinter мог открыть clipboard внутри
+            # обработчика события, и наш OpenClipboard иначе падает с ошибкой.
+            def _deferred() -> None:
+                added = self._feedback_paste_images(
+                    win, attach_paths, thumb_photos, thumb_inner,
+                    attach_count_var, status_var, text_box,
+                    silent=True,
+                )
+                if not added and is_textbox:
+                    # Буфер содержит текст — вставляем обычным способом
+                    try:
+                        text_box.insert(tk.INSERT, win.clipboard_get())
+                    except tk.TclError:
+                        pass
+                elif not added:
+                    status_var.set("В буфере нет изображения (Win+Shift+S → Ctrl+V)")
+
+            win.after(80, _deferred)
+            return "break"  # всегда перехватываем, чтобы не дублировать вставку
+
+        for widget in (win, text_box, thumb_canvas, thumb_inner, thumb_wrap):
+            widget.bind("<Control-v>", _paste_event)
+            widget.bind("<Control-V>", _paste_event)
+
+        diag_var = tk.BooleanVar(value=True)
+        diag_frame = tk.Frame(win, bg=FIG_BG)
+        diag_frame.grid(row=9, column=0, sticky="w", pady=(10, 0), **pad)
+        self._make_check(
+            diag_frame, True, lambda v: diag_var.set(v), bg=FIG_BG,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        tk.Label(
+            diag_frame,
+            text="Отправить диагностику (версия, характеристики ПК, папка, кадр)",
+            bg=FIG_BG, fg=FIG_TEXT, font=("Segoe UI", 9),
+        ).pack(side=tk.LEFT)
+
+        tk.Label(
+            win, textvariable=status_var, bg=FIG_BG, fg=FIG_TEXT2,
+            font=("Segoe UI", 9), wraplength=480, justify=tk.LEFT, anchor="w",
+        ).grid(row=10, column=0, sticky="w", pady=(10, 0), **pad)
+
+        btn_frame = tk.Frame(win, bg=FIG_BG)
+        btn_frame.grid(row=11, column=0, pady=(12, 16), sticky="e", **pad)
+
+        def _send() -> None:
+            text = text_box.get("1.0", tk.END).strip()
+            if len(text) < 5:
+                status_var.set("⚠  Напишите сообщение подробнее (минимум 5 символов)")
+                return
+            contact = contact_var.get().strip()
+            save_feedback_contact(contact)
+            payload = FeedbackPayload(
+                feedback_type=feedback_type,
+                text=text,
+                contact=contact,
+                include_diagnostics=bool(diag_var.get()),
+                attachments=list(attach_paths),
+                context=self._feedback_context(),
+            )
+            status_var.set("Отправляю…")
+            send_btn.config(state=tk.DISABLED)
+
+            def _done(result) -> None:
+                def _ui() -> None:
+                    if result.ok:
+                        msg = f"✅  Заявка #{result.ticket_id} принята. Спасибо!"
+                        if win.winfo_exists():
+                            win.destroy()
+                        messagebox.showinfo(APP_NAME, msg, parent=self)
+                        self.set_progress(self.progress_var.get(), msg)
+                        return
+                    if result.queued:
+                        status_var.set(
+                            f"⚠  Нет связи — заявка #{result.ticket_id} сохранена и отправится позже."
+                        )
+                    else:
+                        status_var.set(f"❌  {result.error or 'Не удалось отправить'}")
+                    send_btn.config(state=tk.NORMAL)
+
+                self.after(0, _ui)
+
+            ticket_id = submit_feedback(payload, on_done=_done)
+            status_var.set(f"Заявка #{ticket_id}…")
+
+        send_btn = ttk.Button(btn_frame, text="Отправить", style="Accent.TButton", command=_send)
+        send_btn.pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(btn_frame, text="Отмена", command=win.destroy).pack(side=tk.LEFT)
+        win.columnconfigure(0, weight=1)
+
+    def _feedback_update_attach_label(self, paths: list[Path], label_var: tk.StringVar) -> None:
+        if not paths:
+            label_var.set("Нет вложений")
+            return
+        label_var.set(f"{len(paths)} файл(ов)")
+
+    def _feedback_render_thumbnails(
+        self,
+        paths: list[Path],
+        photos: list[ImageTk.PhotoImage],
+        container: tk.Frame,
+        count_var: tk.StringVar,
+    ) -> None:
+        for child in container.winfo_children():
+            child.destroy()
+        photos.clear()
+        for index, path in enumerate(paths):
+            card = tk.Frame(container, bg=FIG_PANEL, highlightthickness=1, highlightbackground=FIG_BORDER)
+            card.pack(side=tk.LEFT, padx=(0, 8), pady=4)
+
+            try:
+                img = Image.open(path)
+                img.thumbnail((72, 72), _RESAMPLE)
+                photo = ImageTk.PhotoImage(img)
+                photos.append(photo)
+                tk.Label(card, image=photo, bg=FIG_PANEL).pack(padx=2, pady=(2, 0))
+            except Exception:
+                tk.Label(card, text="?", bg=FIG_PANEL, fg=FIG_TEXT2, width=8, height=4).pack()
+
+            name = path.name
+            if len(name) > 12:
+                name = name[:10] + "…"
+            tk.Label(card, text=name, bg=FIG_PANEL, fg=FIG_TEXT2, font=("Segoe UI", 7)).pack(pady=(0, 2))
+
+            rm = tk.Label(
+                card, text="×", bg=FIG_PANEL, fg="#ef4444",
+                font=("Segoe UI", 10, "bold"), cursor="hand2",
+            )
+            rm.pack(pady=(0, 2))
+
+            def _remove(_e: tk.Event | None = None, idx: int = index) -> None:
+                if 0 <= idx < len(paths):
+                    paths.pop(idx)
+                    self._feedback_render_thumbnails(paths, photos, container, count_var)
+
+            rm.bind("<Button-1>", _remove)
+        self._feedback_update_attach_label(paths, count_var)
+
+    def _feedback_add_paths(
+        self,
+        new_paths: list[Path],
+        paths: list[Path],
+        photos: list[ImageTk.PhotoImage],
+        container: tk.Frame,
+        count_var: tk.StringVar,
+    ) -> int:
+        seen = {str(p.resolve()) for p in paths}
+        added = 0
+        for path in new_paths:
+            if not path.is_file():
+                continue
+            key = str(path.resolve())
+            if key in seen:
+                continue
+            seen.add(key)
+            paths.append(path)
+            added += 1
+        if added:
+            self._feedback_render_thumbnails(paths, photos, container, count_var)
+        return added
+
+    def _feedback_paste_images(
+        self,
+        parent: tk.Misc,
+        paths: list[Path],
+        photos: list[ImageTk.PhotoImage],
+        container: tk.Frame,
+        count_var: tk.StringVar,
+        status_var: tk.StringVar,
+        text_box: tk.Text | None = None,
+        *,
+        silent: bool = False,
+    ) -> int:
+        del text_box  # paste handler uses parent clipboard APIs
+        new_paths = attachments_from_clipboard()
+        added = self._feedback_add_paths(new_paths, paths, photos, container, count_var)
+        if added:
+            status_var.set(f"Добавлено из буфера: {added}")
+        elif not silent:
+            status_var.set("В буфере нет изображения (Win+Shift+S → Ctrl+V)")
+        return added
+
+    def _feedback_pick_files(
+        self,
+        paths: list[Path],
+        photos: list[ImageTk.PhotoImage],
+        container: tk.Frame,
+        count_var: tk.StringVar,
+        status_var: tk.StringVar,
+    ) -> None:
+        selected = filedialog.askopenfilenames(
+            parent=self,
+            title="Прикрепить файлы",
+            filetypes=[
+                ("Изображения", "*.jpg *.jpeg *.png *.webp *.bmp *.gif"),
+                ("Текст и логи", "*.txt *.log"),
+                ("Все файлы", "*.*"),
+            ],
+        )
+        if not selected:
+            return
+        added = self._feedback_add_paths([Path(p) for p in selected], paths, photos, container, count_var)
+        if added:
+            status_var.set(f"Добавлено файлов: {added}")
 
     def show_outmax_settings(self) -> None:
         """Окно настроек парсера товаров."""
@@ -6869,18 +7268,107 @@ AutoRAW Compressor — инструмент пакетной обработки 
             droplet_names = [name for name in DROPLET_RUN_ORDER if name in grouped]
             droplet_names.extend(name for name in grouped if name not in DROPLET_RUN_ORDER)
 
+            def finalize_droplet_output(
+                droplet_name: str,
+                output_path: Path,
+                before_stat: os.stat_result,
+                result_returncode: int,
+                stderr_text: str,
+                stdout_text: str,
+            ) -> None:
+                nonlocal droplet_processed, done_units
+                wait_for_output_stable(output_path, before_stat)
+                after_exists = output_path.exists()
+                after_stat = output_path.stat() if after_exists else None
+                changed = bool(
+                    after_stat
+                    and (
+                        after_stat.st_mtime_ns != before_stat.st_mtime_ns
+                        or after_stat.st_size != before_stat.st_size
+                    )
+                )
+                soft_success = (
+                    result_returncode == 1
+                    and after_exists
+                    and after_stat is not None
+                    and after_stat.st_size > 0
+                    and not stderr_text
+                    and (changed or not stdout_text)
+                )
+                if result_returncode != 0 and not soft_success:
+                    error_text = stderr_text or stdout_text or f"code {result_returncode}"
+                    self.worker_events.put(
+                        (
+                            "warning",
+                            token,
+                            f"Ошибка дроплета {droplet_name} для {output_path.name}:\n{error_text}",
+                        )
+                    )
+                droplet_processed += 1
+                if done_outputs is not None:
+                    done_outputs.add(output_path.name)
+                if mark_done is not None:
+                    mark_done(output_path.name)
+                done_units += 1
+                if on_unit_done:
+                    on_unit_done(f"Дроплет {droplet_name}")
+
             for droplet_name in droplet_names:
                 paths = grouped[droplet_name]
                 droplet_exe = DROPLETS_DIR / droplet_name
                 if not droplet_exe.exists():
                     self.worker_events.put(("warning", token, f"Дроплет не найден:\n{droplet_exe}"))
                     continue
-                for output_path in paths:
+                pending_paths = [
+                    output_path
+                    for output_path in paths
+                    if not (done_outputs is not None and output_path.name in done_outputs and output_path.is_file())
+                ]
+                if not pending_paths:
+                    continue
+
+                if len(pending_paths) > 1:
+                    report_progress(f"Дроплет {droplet_name}: {folder_name} ({len(pending_paths)} файлов)")
+                    before_stats = {path: path.stat() for path in pending_paths}
+                    try:
+                        stage_started = time.monotonic()
+                        batch_result = run_droplet_subprocess([str(droplet_exe), *[str(path) for path in pending_paths]])
+                        batch_failed = batch_result.returncode == -1 and batch_result.stderr == "timeout"
+                        if not batch_failed:
+                            stderr_text = (batch_result.stderr or "").strip()
+                            stdout_text = (batch_result.stdout or "").strip()
+                            for output_path in pending_paths:
+                                finalize_droplet_output(
+                                    droplet_name,
+                                    output_path,
+                                    before_stats[output_path],
+                                    batch_result.returncode,
+                                    stderr_text,
+                                    stdout_text,
+                                )
+                            batch_elapsed = time.monotonic() - stage_started
+                            stage_timings["droplet"] += batch_elapsed
+                            folder_stage_timings["droplet"] += batch_elapsed
+                            continue
+                        self.worker_events.put(
+                            (
+                                "warning",
+                                token,
+                                f"Пакетный запуск {droplet_name} не успел, откат на пофайловый режим.",
+                            )
+                        )
+                    except Exception as exc:
+                        self.worker_events.put(
+                            (
+                                "warning",
+                                token,
+                                f"Пакетный запуск {droplet_name} не удался, откат на пофайловый режим:\n{exc}",
+                            )
+                        )
+
+                for output_path in pending_paths:
                     if stop_now():
                         return
-                    output_name = output_path.name
-                    if done_outputs is not None and output_name in done_outputs and output_path.is_file():
-                        continue
                     report_progress(f"Дроплет {droplet_name}: {folder_name}\\{output_path.name}")
                     try:
                         before_stat = output_path.stat()
@@ -6894,53 +7382,23 @@ AutoRAW Compressor — инструмент пакетной обработки 
                                     f"Таймаут дроплета {droplet_name} для {output_path.name}",
                                 )
                             )
-                        wait_for_output_stable(output_path, before_stat)
                         elapsed = time.monotonic() - stage_started
                         stage_timings["droplet"] += elapsed
                         folder_stage_timings["droplet"] += elapsed
                         stderr_text = (result.stderr or "").strip()
                         stdout_text = (result.stdout or "").strip()
-
-                        after_exists = output_path.exists()
-                        after_stat = output_path.stat() if after_exists else None
-                        changed = bool(
-                            after_stat
-                            and (
-                                after_stat.st_mtime_ns != before_stat.st_mtime_ns
-                                or after_stat.st_size != before_stat.st_size
-                            )
+                        finalize_droplet_output(
+                            droplet_name,
+                            output_path,
+                            before_stat,
+                            result.returncode,
+                            stderr_text,
+                            stdout_text,
                         )
-
-                        soft_success = (
-                            result.returncode == 1
-                            and after_exists
-                            and after_stat is not None
-                            and after_stat.st_size > 0
-                            and not stderr_text
-                            and (changed or not stdout_text)
-                        )
-
-                        if result.returncode != 0 and not soft_success:
-                            error_text = stderr_text or stdout_text or f"code {result.returncode}"
-                            self.worker_events.put(
-                                (
-                                    "warning",
-                                    token,
-                                    f"Ошибка дроплета {droplet_name} для {output_path.name}:\n{error_text}",
-                                )
-                            )
                     except Exception as exc:
                         self.worker_events.put(
                             ("warning", token, f"Не удалось запустить дроплет {droplet_name}:\n{exc}")
                         )
-                    droplet_processed += 1
-                    if done_outputs is not None:
-                        done_outputs.add(output_name)
-                    if mark_done is not None:
-                        mark_done(output_name)
-                    done_units += 1
-                    if on_unit_done:
-                        on_unit_done(f"Дроплет {droplet_name}")
 
         def run_raw_droplet(nef_path: Path) -> Path | None:
             nonlocal raw_droplet_warned
@@ -6966,9 +7424,42 @@ AutoRAW Compressor — инструмент пакетной обработки 
                     f"Дроплет {RAW_DROPLET_NAME} для {nef_path.name}:\n"
                     f"{stderr_text or result.stdout or f'code {result.returncode}'}"
                 )
-            png_path = _find_droplet_png(before, folder)
+            png_path = _find_droplet_png(before, folder, timeout_s=RAW_PNG_TIMEOUT_S)
             if png_path is None:
                 warn(f"После {RAW_DROPLET_NAME} не найден PNG для {nef_path.name}")
+                return None
+            try:
+                deadline = time.monotonic() + RAW_PNG_TIMEOUT_S
+                stable_since: float | None = None
+                last_key: tuple[int, int] | None = None
+                while time.monotonic() < deadline:
+                    if not png_path.is_file():
+                        stable_since = None
+                        last_key = None
+                        time.sleep(0.2)
+                        continue
+                    st = png_path.stat()
+                    key = (st.st_mtime_ns, st.st_size)
+                    if st.st_size <= 0:
+                        stable_since = None
+                        last_key = key
+                        time.sleep(0.2)
+                        continue
+                    if key == last_key:
+                        if stable_since is None:
+                            stable_since = time.monotonic()
+                        elif time.monotonic() - stable_since >= RAW_PNG_STABLE_QUIET_S:
+                            break
+                    else:
+                        stable_since = None
+                    last_key = key
+                    time.sleep(0.2)
+                else:
+                    warn(f"PNG после {RAW_DROPLET_NAME} не стабилизировался для {nef_path.name}")
+                    return None
+            except OSError as exc:
+                warn(f"PNG после {RAW_DROPLET_NAME} не стабилизировался для {nef_path.name}:\n{exc}")
+                return None
             return png_path
 
         for folder in checked_folders:

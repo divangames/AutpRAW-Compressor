@@ -24,6 +24,36 @@ ASSET_DIRS = ("reference", "rules", "color", "assets", "droplets")
 # Не копировать в dist — нужны только при сборке MSIX / разработке.
 ASSET_IGNORE_NAMES = {"icon.psd", "setup.png", "installer_banner.png", "icon_setup.ico", "icon_setup.png"}
 BUILTIN_TOKEN_PATH = SRC / "builtin_github_read_token.py"
+BUILTIN_ZONA_PATH = SRC / "builtin_zona_token.py"
+
+_DEFAULT_ZONA_CHAT_ID = "-4051155431"
+
+
+def write_builtin_zona_token() -> None:
+    """Вшивает токен бота Zona в dist (не коммитить файл с реальным токеном).
+
+    Переменные окружения:
+      ZONA_BOT_TOKEN  — токен бота Telegram (обязателен для уведомлений и обратной связи).
+      ZONA_CHAT_ID    — дефолтный ID группы (опционально, используется как fallback в UI).
+    """
+    token = os.environ.get("ZONA_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("ZONA_CHAT_ID", _DEFAULT_ZONA_CHAT_ID).strip() or _DEFAULT_ZONA_CHAT_ID
+    BUILTIN_ZONA_PATH.write_text(
+        "\n".join(
+            [
+                '"""Токен бота Zona. Перезаписывается при сборке (ZONA_BOT_TOKEN)."""',
+                "",
+                f"BUILTIN_ZONA_TOKEN: str = {token!r}",
+                f"BUILTIN_ZONA_CHAT_ID: str = {chat_id!r}",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    if token:
+        print("builtin_zona_token.py: ZONA_BOT_TOKEN записан (файл в .gitignore).")
+    else:
+        print("NOTE: ZONA_BOT_TOKEN не задан — Telegram-уведомления и обратная связь работать не будут.")
 
 
 def write_builtin_github_read_token() -> None:
@@ -320,6 +350,7 @@ def main() -> int:
 
     ensure_pyinstaller()
     write_builtin_github_read_token()
+    write_builtin_zona_token()
 
     if STAGING.exists():
         shutil.rmtree(STAGING)

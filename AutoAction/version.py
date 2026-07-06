@@ -28,4 +28,4 @@ def _load_version() -> str:
 
 APP_NAME = "АвтоЭкшен"
 VERSION = _load_version()
-APP_TITLE = f"{APP_NAME} — {VERSION}"
+APP_TITLE = APP_NAME
