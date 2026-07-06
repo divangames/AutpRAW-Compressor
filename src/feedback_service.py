@@ -72,7 +72,7 @@ class SubmitResult:
     error: str | None = None
 
 
-def _load_zona_data() -> dict[str, str]:
+def load_zona_data() -> dict[str, str]:
     result: dict[str, str] = {}
 
     # Читаем data.dat (URL, метаданные; используется при разработке и как запасной источник)
@@ -648,7 +648,7 @@ def _telegram_send_document(
 
 
 def _send_payload_sync(payload: FeedbackPayload, ticket_id: str) -> None:
-    zona = _load_zona_data()
+    zona = load_zona_data()
     token = zona.get("TOKEN", "").strip()
     chat_id = _feedback_chat_id(zona)
     if not token:

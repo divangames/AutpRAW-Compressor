@@ -164,3 +164,18 @@ def test_attachments_from_clipboard_saves_png(monkeypatch: pytest.MonkeyPatch, t
     assert paths[0].is_file()
     assert paths[0].suffix == ".png"
     assert paths[0].name.startswith("clipboard_")
+
+
+def test_load_zona_data_uses_builtin_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    import feedback_service
+
+    fake = types.ModuleType("builtin_zona_token")
+    fake.BUILTIN_ZONA_TOKEN = "test-token"  # type: ignore[attr-defined]
+    fake.BUILTIN_ZONA_CHAT_ID = "-100"  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "builtin_zona_token", fake)
+
+    data = feedback_service.load_zona_data()
+    assert data["TOKEN"] == "test-token"

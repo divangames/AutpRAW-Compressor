@@ -76,6 +76,7 @@ from feedback_service import (
     collect_system_specs,
     flush_pending_queue,
     load_feedback_contact,
+    load_zona_data,
     save_feedback_contact,
     submit_feedback,
 )
@@ -227,31 +228,6 @@ class JobControl:
     def should_stop(self, token: int, current_token: int) -> bool:
         self.wait_if_paused()
         return self.cancelled or token != current_token
-
-
-def _load_zona_data() -> dict[str, str]:
-    """Parse src/zona/data.dat → {TOKEN, ID, URL, …}.
-
-    Search order:
-      1. Next to this .py file — works in development (src/zona/data.dat)
-      2. app_root()/zona/data.dat  — works in PyInstaller frozen build
-    """
-    candidates = [
-        Path(__file__).parent / "zona" / "data.dat",
-        resource_path("zona", "data.dat"),
-    ]
-    for path in candidates:
-        if path.exists():
-            try:
-                result: dict[str, str] = {}
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    if ":" in line:
-                        key, _, val = line.partition(":")
-                        result[key.strip().upper()] = val.strip()
-                return result
-            except Exception:
-                pass
-    return {}
 
 
 def _load_config() -> dict:
@@ -5476,7 +5452,7 @@ class AutoRawGui(tk.Tk):
     def _zona_ok(self) -> bool:
         """Return True if Zona notifications are enabled and configured."""
         cfg  = _load_config()
-        zona = _load_zona_data()
+        zona = load_zona_data()
         return bool(
             cfg.get("zona_enabled")
             and zona.get("TOKEN", "").strip()
@@ -5487,7 +5463,7 @@ class AutoRawGui(tk.Tk):
         """Send a Telegram message in a daemon thread (fire-and-forget)."""
         if not self._zona_ok():
             return
-        zona    = _load_zona_data()
+        zona    = load_zona_data()
         token   = zona["TOKEN"].strip()
         cfg     = _load_config()
         chat_id = cfg.get("zona_chat_id", "").strip()
@@ -5517,7 +5493,7 @@ class AutoRawGui(tk.Tk):
     def show_zona_settings(self) -> None:
         """Open Zona notification settings dialog."""
         cfg  = _load_config()
-        zona = _load_zona_data()
+        zona = load_zona_data()
 
         bot_url   = zona.get("URL",   "@ZonaDeck_bot")
         has_token = bool(zona.get("TOKEN", "").strip())
