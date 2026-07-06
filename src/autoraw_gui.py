@@ -99,6 +99,7 @@ PREVIEW_SIZE = (700, 525)
 RIGHT_PANEL_W = 320
 COLORCOR_PANEL_W = 288
 THUMB_SIZE = (138, 104)
+ZOOM_MIN = 0.2
 ZOOM_MAX = 3.0
 WORKSPACE_ZOOM_MIN = 0.5
 WORKSPACE_ZOOM_MAX = 2.5
@@ -1044,6 +1045,26 @@ class _RenderPlan:
     scale_src: float
 
 
+def min_zoom_for_crop(
+    box: Box,
+    image_size: tuple[int, int],
+    output_size: tuple[int, int] = CANVAS_SIZE,
+) -> float:
+    """Most zoomed-out slider value before the viewport exceeds the source image."""
+    width, height = image_size
+    if width <= 0 or height <= 0 or box.width <= 0 or box.height <= 0:
+        return ZOOM_MIN
+
+    target_ar = output_size[0] / output_size[1]
+    limits = (
+        box.width / width,
+        box.height / height,
+        box.width / max(1.0, height * target_ar),
+        box.height * target_ar / max(1.0, width),
+    )
+    return max(ZOOM_MIN, max(limits))
+
+
 def _compute_render_plan(
     state: FrameState,
     source_size: tuple[int, int],
@@ -1055,7 +1076,7 @@ def _compute_render_plan(
     if box.width <= 0 or box.height <= 0:
         return None
 
-    zoom = max(0.2, float(state.zoom or 1.0))
+    zoom = max(ZOOM_MIN, float(state.zoom or 1.0))
     rotation = float(state.rotation or 0.0)
     if abs(rotation) < 0.05:
         rotation = 0.0
@@ -2764,7 +2785,7 @@ class AutoRawGui(tk.Tk):
         # row 2 — transform
         row2 = tk.Frame(ctrl_wrap, bg=FIG_PANEL)
         row2.pack(fill=tk.X, pady=(6, 0))
-        self.zoom     = self._slider(row2, "Масштаб",  0.5,  ZOOM_MAX, self.update_current, "{:.2f}")
+        self.zoom     = self._slider(row2, "Масштаб",  ZOOM_MIN, ZOOM_MAX, self.update_current, "{:.2f}")
         self.rotation = self._slider(
             row2,
             "Поворот",
@@ -4506,12 +4527,12 @@ class AutoRawGui(tk.Tk):
             return
 
         if folder == self.selected_folder:
-            self._refresh_thumb_card(from_index, refresh_image=True)
-            self._refresh_thumb_card(to_index, refresh_image=True)
+            for i in range(len(frames)):
+                self._refresh_thumb_card(i, refresh_image=True)
             self.select_frame(self.selected_index, save_previous=False)
             self._flash_thumb_cards([from_index, to_index], self._THUMB_SWAP_COLOR)
 
-        self.set_progress(100, f"Поменяли местами {slot_a} ↔ {slot_b}{suffix}")
+        self.set_progress(100, f"Порядок обновлён ({slot_a} ↔ {slot_b}){suffix}")
 
     def _reorder_frames(self, from_index: int, to_index: int) -> None:
         """Swap two frame slots (not insert/shift)."""
@@ -4531,6 +4552,9 @@ class AutoRawGui(tk.Tk):
 
         frames[from_index], frames[to_index] = frames[to_index], frames[from_index]
 
+        aspect = target_aspect(REFERENCE_DIR)
+        apply_frame_numbers_by_order(frames, aspect)
+
         if self.selected_folder:
             self.folder_states[self.selected_folder].frames = frames
 
@@ -4539,8 +4563,9 @@ class AutoRawGui(tk.Tk):
         elif self.selected_index == to_index:
             self.selected_index = from_index
 
-        self._refresh_thumb_card(from_index, refresh_image=True)
-        self._refresh_thumb_card(to_index, refresh_image=True)
+        for i in range(len(frames)):
+            self._refresh_thumb_card(i, refresh_image=True)
+        self.select_frame(self.selected_index, save_previous=False)
         self._highlight_selected_thumb()
         self._flash_thumb_cards([from_index, to_index], self._THUMB_SWAP_COLOR)
 
@@ -4702,7 +4727,7 @@ class AutoRawGui(tk.Tk):
             return
         state.offset_x = self.offset_x.get()
         state.offset_y = self.offset_y.get()
-        state.zoom = self.zoom.get() or 1.0
+        state.zoom = max(ZOOM_MIN, min(ZOOM_MAX, self.zoom.get() or 1.0))
         state.rotation = self.rotation.get()
         self._read_colorcor_vars(state)
         persist_frame_layout(state)
@@ -4723,6 +4748,10 @@ class AutoRawGui(tk.Tk):
         self.selected_index = max(0, min(index, len(frames) - 1))
         state = frames[self.selected_index]
         ensure_frame_crop(state, target_aspect(REFERENCE_DIR))
+        zoom_floor = min_zoom_for_crop(state.crop_box, state.image.size, CANVAS_SIZE)
+        if state.zoom < zoom_floor:
+            state.zoom = zoom_floor
+            persist_frame_layout(state)
         self._updating_controls = True
         self.offset_x.set(state.offset_x)
         self.offset_y.set(state.offset_y)
@@ -6398,7 +6427,7 @@ AutoRAW Compressor — инструмент пакетной обработки 
 Если номер уже занят другим фото — номера поменяются местами.
 В меню: `—` — слот свободен; имя файла — кто занимает этот номер.
 
-Перетаскивание миниатюр меняет порядок в списке; номера кадров при этом не пересчитываются.
+Перетаскивание миниатюр меняет порядок в списке; номера **01…08** и правила кропа пересчитываются по позиции.
 
 ## 3. Настройка кадра
 
@@ -6416,7 +6445,7 @@ AutoRAW Compressor — инструмент пакетной обработки 
 **Слайдеры панели управления:**
 
 - **X / Y** — смещение кадра в пикселях холста
-- **Масштаб** — зум от 0.5× до 3.0×
+- **Масштаб** — зум от 0.2× до 3.0×
 - **Поворот** — угол от −20° до +20°
 
 **Кнопки:**
@@ -7029,7 +7058,7 @@ AutoRAW Compressor — инструмент пакетной обработки 
             delta = 0.01 if event.delta > 0 else -0.01
         else:
             delta = 0.04 if event.delta > 0 else -0.04
-        self.zoom.set(max(0.5, min(ZOOM_MAX, self.zoom.get() + delta)))
+        self.zoom.set(max(ZOOM_MIN, min(ZOOM_MAX, self.zoom.get() + delta)))
         self.update_current()
 
     def nudge_current(self, dx: float, dy: float) -> str:

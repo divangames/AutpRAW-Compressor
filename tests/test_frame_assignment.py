@@ -7,8 +7,11 @@ from PIL import Image
 
 from autoraw_gui import (
     ALL_FRAME_NUMBERS,
+    Box,
+    FrameState,
     LoadProfile,
     _frames_unambiguous_from_names,
+    apply_frame_numbers_by_order,
     assign_frame_numbers,
     assign_frame_to_index,
     assign_frames_by_search,
@@ -96,10 +99,21 @@ def test_assign_frames_by_search_does_not_fill_missing_slots() -> None:
     assert frames != [f"{index:02d}" for index in range(1, 7)]
 
 
-def test_assign_frame_to_index_swaps_on_conflict() -> None:
-    from autoraw_crop import Box
-    from autoraw_gui import FrameState
+def test_apply_frame_numbers_by_order_renumbers_after_swap() -> None:
+    aspect = 4 / 3
+    states = [
+        FrameState(path=Path("a.jpg"), frame="01", image=Image.new("RGB", (100, 100)), crop_box=Box(0, 0, 100, 100), match_score=0.15),
+        FrameState(path=Path("b.jpg"), frame="04", image=Image.new("RGB", (100, 100)), crop_box=Box(0, 0, 100, 100), match_score=0.21),
+        FrameState(path=Path("c.jpg"), frame="03", image=Image.new("RGB", (100, 100)), crop_box=Box(0, 0, 100, 100), match_score=0.17),
+        FrameState(path=Path("d.jpg"), frame="02", image=Image.new("RGB", (100, 100)), crop_box=Box(0, 0, 100, 100), match_score=0.19),
+    ]
+    states[0], states[1] = states[1], states[0]
+    apply_frame_numbers_by_order(states, aspect)
+    assert [s.frame for s in states] == ["01", "02", "03", "04"]
+    assert all(s.match_score is None for s in states)
 
+
+def test_assign_frame_to_index_swaps_on_conflict() -> None:
     aspect = 4 / 3
     states = [
         FrameState(path=Path("a.jpg"), frame="03", image=Image.new("RGB", (100, 100)), crop_box=Box(0, 0, 100, 100)),

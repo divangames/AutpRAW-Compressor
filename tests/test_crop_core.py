@@ -8,6 +8,7 @@ from PIL import Image
 from autoraw_crop import (
     Box,
     LAYOUT_RULES,
+    MIN_CROP_IMAGE_FRACTION,
     crop_from_rule,
     detect_object,
     expand_box,
@@ -16,6 +17,7 @@ from autoraw_crop import (
     process_file,
     shift_inside,
     target_aspect,
+    widen_crop_if_too_tight,
 )
 
 from conftest import REFERENCE_DIR
@@ -59,6 +61,21 @@ def test_detect_object_on_synthetic_product() -> None:
     assert 150 < box.left < 300
     assert 350 < box.right < 650
     assert box.bottom < int(img.height * 0.82)
+
+
+def test_widen_crop_if_too_tight_expands_small_box() -> None:
+    aspect = 4 / 3
+    crop = Box(400, 200, 700, 500)
+    widened = widen_crop_if_too_tight(crop, (1200, 900), aspect)
+    assert widened.width >= 1200 * MIN_CROP_IMAGE_FRACTION
+    assert widened.height >= 900 * MIN_CROP_IMAGE_FRACTION
+    assert abs((widened.width / widened.height) - aspect) < 0.02
+
+
+def test_widen_crop_if_too_tight_keeps_large_box() -> None:
+    aspect = 4 / 3
+    crop = Box(100, 50, 1100, 850)
+    assert widen_crop_if_too_tight(crop, (1200, 900), aspect) == crop
 
 
 def test_crop_from_rule_frame01_produces_target_aspect() -> None:

@@ -80,6 +80,7 @@ class LayoutRule:
 
 CANVAS_SIZE = (1400, 1050)
 DETECT_MAX_SIDE = 1200
+MIN_CROP_IMAGE_FRACTION = 0.42
 
 LAYOUT_RULES = {
     "01": LayoutRule(
@@ -378,6 +379,32 @@ def detect_object_on_image(img: Image.Image, rule: LayoutRule | None) -> tuple[B
     return scale_box(detected, analysis.size, img.size), confidence
 
 
+def widen_crop_if_too_tight(crop: Box, image_size: tuple[int, int], aspect: float) -> Box:
+    """Expand an auto crop that is tighter than usual so zoom/pan has headroom."""
+    image_w, image_h = image_size
+    min_w = image_w * MIN_CROP_IMAGE_FRACTION
+    min_h = image_h * MIN_CROP_IMAGE_FRACTION
+    if crop.width >= min_w and crop.height >= min_h:
+        return crop
+
+    cx = (crop.left + crop.right) / 2.0
+    cy = (crop.top + crop.bottom) / 2.0
+    new_w = max(float(crop.width), min_w)
+    new_h = max(float(crop.height), min_h)
+    if new_w / new_h < aspect:
+        new_h = new_w / aspect
+    else:
+        new_w = new_h * aspect
+
+    left, top = shift_inside(cx - new_w / 2.0, cy - new_h / 2.0, new_w, new_h, image_w, image_h)
+    return Box(
+        int(math.floor(left)),
+        int(math.floor(top)),
+        int(math.ceil(left + new_w)),
+        int(math.ceil(top + new_h)),
+    ).clamp(image_w, image_h)
+
+
 def compute_auto_crop_box(
     path: Path,
     img: Image.Image,
@@ -391,10 +418,12 @@ def compute_auto_crop_box(
 
     if object_box and rule and not rule.manual_only:
         layout_box = expand_box(object_box, img.size, rule)
-        return crop_from_rule(layout_box, img.size, aspect, rule, raw_box=object_box)
+        crop = crop_from_rule(layout_box, img.size, aspect, rule, raw_box=object_box)
+        return widen_crop_if_too_tight(crop, img.size, aspect)
 
     if object_box:
-        return crop_from_object(object_box, img.size, aspect, padding=0.11)
+        crop = crop_from_object(object_box, img.size, aspect, padding=0.11)
+        return widen_crop_if_too_tight(crop, img.size, aspect)
 
     return Box(0, 0, img.width, img.height)
 
