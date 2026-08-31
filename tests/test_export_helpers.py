@@ -6,6 +6,9 @@ from PIL import Image
 
 from autoraw_crop import Box
 from autoraw_gui import (
+    DROPLETS_DIR,
+    DROPLETS_BRACING_DIRNAME,
+    EXPORT_MODE_LABELS,
     EXPORT_STATE_FILE,
     FrameState,
     _format_stage_timings,
@@ -13,7 +16,9 @@ from autoraw_gui import (
     _has_export_checkpoint,
     _load_export_state,
     _save_export_state,
+    droplets_dir_for_export_mode,
     export_name_for_frame,
+    is_raw_export_mode,
     scale_crop_box,
 )
 
@@ -78,3 +83,13 @@ def test_version_file_matches_module() -> None:
 
     version_text = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     assert version_text == version_string()
+
+
+def test_export_modes_and_droplet_dirs() -> None:
+    assert EXPORT_MODE_LABELS["new"] == "Новый"
+    assert EXPORT_MODE_LABELS["other_color"] == "Другой цвет"
+    assert "standard" not in EXPORT_MODE_LABELS
+    assert is_raw_export_mode("new")
+    assert is_raw_export_mode("other_color")
+    assert droplets_dir_for_export_mode("new") == DROPLETS_DIR
+    assert droplets_dir_for_export_mode("other_color") == DROPLETS_DIR / DROPLETS_BRACING_DIRNAME

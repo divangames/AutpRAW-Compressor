@@ -1,6 +1,6 @@
 # AutoRAW Compressor
 
-**Версия: 0.0.2.15.Alpha**
+**Версия: 0.0.2.16.Alpha**
 
 <img width="1444" height="934" alt="image" src="https://github.com/user-attachments/assets/d46c6146-f43f-45e6-a735-7561586fade1" />
 
@@ -8,6 +8,11 @@
 Прототип массового автокадрирования для съёмки кроссовок: распознаёт товар на светлом фоне, применяет правила посадки по номеру кадра и готовит план кропа для Photoshop. Есть CLI и GUI с ручной подстройкой и экспортом.
 
 Репозиторий: [github.com/divangames/AutpRAW-Compressor](https://github.com/divangames/AutpRAW-Compressor)
+
+## Что нового в 0.0.2.16.Alpha
+
+- **Режим экспорта «Другой цвет»** — тот же пайплайн, что у «Новый», дроплеты из `droplets/Bracing Light/`.
+- Режим **«Стандартный»** (экспорт из превью) убран; сохранённое значение в конфиге переключается на «Новый».
 
 ## Что нового в 0.0.2.15.Alpha
 
@@ -42,7 +47,7 @@
 - **Автокадрирование** — детектор товара, правила из `rules/`, нормализованный crop `0..1` для полного RAW в Photoshop.
 - **RAW без полной конвертации** — из NEF/DNG берётся встроенный JPEG, рабочее превью до 1200 px по длинной стороне.
 - **GUI** — дерево папок, до 8 превью, автонумерация кадров по search-эталонам, **ручной выбор номера** по клику на бейдж, ручной сдвиг/масштаб/поворот, цветокор, панель **«Эталон»** для сравнения с образцом, дроплеты Photoshop, экспорт отмеченных кадров.
-- **Режим экспорта** — **Новый** (NEF → RAW-дроплет → PNG полного разрешения → кадрирование) и **Стандартный**; настройка в **Настройки → Режим экспорта**.
+- **Режим экспорта** — **Новый** (`droplets/RAW.exe` и пост-дроплеты в корне `droplets/`) и **Другой цвет** (те же шаги, дроплеты в `droplets/Bracing Light/`); **Настройки → Режим экспорта**.
 - **АвтоЭкшен** (`AutoAction/`) — отдельное приложение для пакетной обработки 1.jpg–8.jpg через Photoshop-дроплеты (версия совпадает с основным продуктом).
 - **CLI** — пакетная обработка в `output/` с debug-превью и `crop_plan.json` / `crop_plan.jsx`.
 - **Portable-сборка** — `dist/AutoRAWCompressor/` с exe и всеми ресурсами.
@@ -136,7 +141,7 @@ Compressor/
 ├── reference/           # референсные JPG (в т.ч. original/etalon/ для GUI)
 ├── assets/image/        # favicon.png, icon_AutoAction.png
 ├── color/               # XMP-профиль
-├── droplets/            # Photoshop droplet (.exe)
+├── droplets/            # Photoshop droplet: корень (Новый), Bracing Light/ (Другой цвет)
 ├── build/               # PyInstaller, publish_github_release.py
 ├── test/                # локальные RAW/JPG (в .gitignore)
 ├── output/              # результаты CLI (в .gitignore)
@@ -242,7 +247,7 @@ sync_gitverse.bat
 | `W` | `VERSION_PATCH` | Мелкие исправления и мелкие нововведения |
 | Codename | `VERSION_CODENAME` | Название сборки (`Alpha`, `Beta`, …) |
 
-Строка версии: `X.Y.Z.W.Codename` (сейчас **0.0.2.15.Alpha**).
+Строка версии: `X.Y.Z.W.Codename` (сейчас **0.0.2.16.Alpha**).
 
 Отображается в заголовке GUI, `--version` CLI, меню `build.bat` и `dist/README.txt` после сборки.
 

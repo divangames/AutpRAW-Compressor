@@ -1,26 +1,27 @@
-# Новый режим экспорта — план и статус (обновлено 25.06.2026)
+# Режимы экспорта — план и статус (обновлено 31.08.2026)
 
 ## Реализовано
 
 В меню **Настройки → Режим экспорта** (сверху вниз):
 
-- **Новый** (`export_mode: "new"`) — основной пайплайн через RAW-дроплет
-- **Стандартный** (`export_mode: "standard"`) — прежний быстрый экспорт из превью
+- **Новый** (`export_mode: "new"`) — пайплайн через RAW-дроплет в корне `droplets/`
+- **Другой цвет** (`export_mode: "other_color"`) — тот же пайплайн, дроплеты в `droplets/Bracing Light/`
 
 Настройка сохраняется в `ui_config.json`, передаётся в `export_worker(..., export_mode)`.
+Каталог дроплетов: `droplets_dir_for_export_mode(export_mode)`.
 
-Файлы: `src/autoraw_gui.py`, `src/ps_window.py`, `droplets/RAW.exe`, `src/app_paths.py`.
+Файлы: `src/autoraw_gui.py`, `src/ps_window.py`, `droplets/RAW.exe`, `droplets/Bracing Light/`, `src/app_paths.py`.
 
 ---
 
-## Пайплайн «Новый»
+## Пайплайн «Новый» и «Другой цвет»
 
-После настройки кадрирования в GUI пользователь нажимает экспорт в режиме «Новый».
+После настройки кадрирования в GUI пользователь нажимает экспорт.
 
 ### Этап 1 — RAW.exe (Photoshop + Camera Raw)
 
 1. В отмеченных папках для каждого **NEF** (по одному за вызов)
-2. Запуск `droplets/RAW.exe` с путём к NEF (`run_droplet_subprocess`, окно PS сворачивается)
+2. Запуск `RAW.exe` из каталога режима с путём к NEF (`run_droplet_subprocess`, окно PS сворачивается)
 3. Дроплет применяет фотокоррекцию и сохраняет **PNG полного разрешения** (6016×4016) **в ту же папку**, что и NEF
 4. Имя PNG может отличаться от имени NEF — программа находит файл по снимку папки до/после (`_snapshot_pngs` / `_find_droplet_png`)
 
@@ -35,21 +36,18 @@
 
 Прогресс: **RAW: N/M** и **Кадрирование: N/M**.
 
-Пост-экспортные дроплеты (`01_drop.exe` …) и АвтоЭкшен работают как в стандартном режиме, если включены.
+Пост-экспортные дроплеты (`01_drop.exe` …) берутся из того же каталога, что и `RAW.exe`. АвтоЭкшен — отдельно, если включён.
 
 ---
 
-## Пайплайн «Стандартный»
+## Каталоги дроплетов
 
-- NEF → встроенный JPEG через `open_preview()` (до ~2600 px), не полный RAW
-- `crop_box` в пикселях превью (`FrameState.image`)
-- Экспорт рендерит тот же превью-снимок; цветокор GUI применяется, если включён
+| Режим | Путь |
+|---|---|
+| Новый | `droplets/` |
+| Другой цвет | `droplets/Bracing Light/` |
 
-```python
-export_image = frame.image
-export_crop = frame.crop_box
-output = render_frame(frame, CANVAS_SIZE, source_image=export_image, crop_box=export_crop)
-```
+Файлы в обоих каталогах: `RAW.exe`, `01_drop.exe`, `02-03-04-08_drop.exe`, `05-06-07_drop.exe`.
 
 ---
 
@@ -75,7 +73,8 @@ output = render_frame(frame, CANVAS_SIZE, source_image=full_png, crop_box=scaled
 
 ## Ограничения
 
-- Нужен Adobe Photoshop + Camera Raw; в `droplets/` должен лежать `RAW.exe`
+- Нужен Adobe Photoshop + Camera Raw; в каталоге режима должен лежать `RAW.exe`
+  (`droplets/` или `droplets/Bracing Light/`)
 - Пакетная обработка долгая — окно PS сворачивается автоматически
 - Если в папке нет NEF для кадра — предупреждение, кадр пропускается
 

@@ -262,8 +262,11 @@ def _save_theme_choice(choice: str) -> None:
 
 
 def _load_export_mode_choice() -> str:
-    v = _load_config().get("export_mode", "new")
-    return v if v in ("standard", "new") else "new"
+    """Новый или Другой цвет; устаревший «Стандартный» сводится к Новому."""
+    v = str(_load_config().get("export_mode", "new") or "new")
+    if v == EXPORT_MODE_OTHER_COLOR:
+        return EXPORT_MODE_OTHER_COLOR
+    return EXPORT_MODE_NEW
 
 
 def _save_export_mode_choice(choice: str) -> None:
@@ -326,9 +329,13 @@ def _load_frame_layouts() -> dict[str, dict[str, float]]:
     return layouts
 
 
+EXPORT_MODE_NEW = "new"
+EXPORT_MODE_OTHER_COLOR = "other_color"
+RAW_EXPORT_MODES = (EXPORT_MODE_NEW, EXPORT_MODE_OTHER_COLOR)
+
 EXPORT_MODE_LABELS = {
-    "standard": "Стандартный",
-    "new": "Новый",
+    EXPORT_MODE_NEW: "Новый",
+    EXPORT_MODE_OTHER_COLOR: "Другой цвет",
 }
 
 LOAD_MODE_LABELS = {
@@ -384,6 +391,7 @@ STANDARD_SATURATION = 3
 STANDARD_TEMPERATURE = 5017
 STANDARD_TINT = 0
 DROPLETS_DIR = resource_path("droplets")
+DROPLETS_BRACING_DIRNAME = "Bracing Light"
 RAW_DROPLET_NAME = "RAW.exe"
 DROPLET_BY_FRAME = {
     "01": "01_drop.exe",
@@ -402,6 +410,18 @@ DROPLET_RUN_ORDER = (
 )
 RAW_PNG_TIMEOUT_S = 180.0
 RAW_PNG_STABLE_QUIET_S = 2.0
+
+
+def is_raw_export_mode(mode: str) -> bool:
+    """Оба режима экспорта идут через RAW.exe и полный PNG."""
+    return mode in RAW_EXPORT_MODES
+
+
+def droplets_dir_for_export_mode(mode: str) -> Path:
+    """Каталог дроплетов: корень droplets или droplets/Bracing Light."""
+    if mode == EXPORT_MODE_OTHER_COLOR:
+        return DROPLETS_DIR / DROPLETS_BRACING_DIRNAME
+    return DROPLETS_DIR
 
 
 @dataclass
@@ -1609,7 +1629,7 @@ class AutoRawGui(tk.Tk):
             return
         self._export_mode_choice = mode
         _save_export_mode_choice(mode)
-        if mode == "new" and self.use_colorcor_var.get():
+        if is_raw_export_mode(mode) and self.use_colorcor_var.get():
             self.use_colorcor_var.set(False)
             self.on_colorcor_toggle()
         if self._menubar_frame is not None:
@@ -2490,8 +2510,8 @@ class AutoRawGui(tk.Tk):
         # ── Настройки ────────────────────────────────────────────────
         export_mode_items: list[dict[str, object]] = []
         for _lbl, _mode in (
-            ("Новый", "new"),
-            ("Стандартный", "standard"),
+            ("Новый", EXPORT_MODE_NEW),
+            ("Другой цвет", EXPORT_MODE_OTHER_COLOR),
         ):
             _is_cur = self._export_mode_choice == _mode
             export_mode_items.append(
@@ -2926,12 +2946,12 @@ class AutoRawGui(tk.Tk):
         panel = tk.Frame(win, bg=FIG_PANEL)
         panel.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
 
-        if self._export_mode_choice == "new":
+        if is_raw_export_mode(self._export_mode_choice):
             hint = tk.Frame(panel, bg=FIG_PANEL_L, padx=10, pady=8)
             hint.pack(fill=tk.X, padx=12, pady=(0, 8))
             tk.Label(
                 hint,
-                text="В режиме «Новый» экспорт цветокор не применяется — коррекция в RAW-дроплете.",
+                text="При экспорте цветокор из GUI не применяется — коррекция в RAW-дроплете выбранного режима.",
                 bg=FIG_PANEL_L,
                 fg=FIG_TEXT2,
                 font=("Segoe UI", 8),
@@ -3961,7 +3981,7 @@ class AutoRawGui(tk.Tk):
             return
         if self._export_running:
             return
-        if self._export_mode_choice == "new" and _has_export_checkpoint(folder):
+        if is_raw_export_mode(self._export_mode_choice) and _has_export_checkpoint(folder):
             row["status_var"].set("resume")
             row["status_lbl"].configure(fg=FIG_ACCENT)
         else:
@@ -6484,12 +6504,12 @@ AutoRAW Compressor — инструмент пакетной обработки 
 
 **Настройки → Режим экспорта:**
 
-- **Новый** (рекомендуется) — для каждого NEF запускается дроплет `droplets/RAW.exe`
+- **Новый** — для каждого NEF запускается дроплет `droplets/RAW.exe`
   (Photoshop + Camera Raw), сохраняется PNG полного разрешения в папке съёмки,
-  затем AutoRAW кадрирует по полному кадру. Цветокор из GUI в этом режиме не применяется
-  (коррекция уже в RAW-дроплете). Прогресс: фазы «RAW» и «Кадрирование».
-- **Стандартный** — экспорт из встроенного превью NEF (~2600 px по длинной стороне);
-  цветокор из окна «Цветокор» применяется, если включён.
+  затем AutoRAW кадрирует по полному кадру. Пост-дроплеты из `droplets/`.
+  Цветокор из GUI не применяется (коррекция в RAW-дроплете). Прогресс: фазы «RAW» и «Кадрирование».
+- **Другой цвет** — тот же пайплайн, дроплеты из `droplets/Bracing Light/`
+  (`RAW.exe` и `01_drop` / `02-03-04-08_drop` / `05-06-07_drop`).
 
 После экспорта при необходимости включите **Дроплет** или **АвтоЭкшен** в меню **Инструменты → Включить инструменты**.
 """)
@@ -7116,7 +7136,8 @@ AutoRAW Compressor — инструмент пакетной обработки 
         use_autoaction = bool(self.use_autoaction_var.get())
         use_droplets = bool(self.use_droplet_var.get()) and not use_autoaction
         export_mode = self._export_mode_choice
-        use_colorcor = bool(self.use_colorcor_var.get()) and export_mode != "new"
+        # Цветокор GUI на экспорт не идёт — коррекция внутри RAW-дроплета режима.
+        use_colorcor = False
         if self._thumb_reorder_busy:
             self._stop_thumb_reorder_progress()
         self.progress_bar.stop()
@@ -7125,7 +7146,7 @@ AutoRAW Compressor — инструмент пакетной обработки 
         n_folders = len(checked_folders)
         root_hint = self.root_folder.name if self.root_folder else ""
         resumed_count = 0
-        if export_mode == "new":
+        if is_raw_export_mode(export_mode):
             resumed_count = sum(1 for folder in checked_folders if _has_export_checkpoint(folder))
         if resumed_count:
             resume_note = f" · resume: {resumed_count}"
@@ -7167,8 +7188,9 @@ AutoRAW Compressor — инструмент пакетной обработки 
         label_products = _load_outmax_label_products()
         outmax_catalog_data = load_catalog() if label_products else None
         job = self._export_job
-        new_export = export_mode == "new"
-        raw_droplet = DROPLETS_DIR / RAW_DROPLET_NAME
+        new_export = is_raw_export_mode(export_mode)
+        droplets_dir = droplets_dir_for_export_mode(export_mode)
+        raw_droplet = droplets_dir / RAW_DROPLET_NAME
         raw_droplet_warned = False
         intermediate_pngs: list[Path] = []
         stage_timings: dict[str, float] = {"raw": 0.0, "crop": 0.0, "droplet": 0.0}
@@ -7195,31 +7217,26 @@ AutoRAW Compressor — инструмент пакетной обработки 
             if folder_state.frames is None:
                 source_paths = direct_image_files(folder)[:8]
                 units = len(source_paths) * 2
-                if use_droplets and not new_export:
-                    units += len(source_paths)
                 return max(1, units)
             checked_frames = [frame for frame in folder_state.frames if frame.checked]
             if not checked_frames:
                 return 1
-            if new_export:
-                nef_paths = {
-                    nef
-                    for frame in checked_frames
-                    if (nef := nef_source_path(frame)) is not None
-                }
-                pending_nef_count = 0
-                for nef in nef_paths:
-                    cached_png = raw_outputs_state.get(_nef_state_key(nef))
-                    if not cached_png or not Path(cached_png).is_file():
-                        pending_nef_count += 1
-                pending_frame_count = sum(
-                    1
-                    for frame in checked_frames
-                    if export_name_for_frame(frame) not in exported_outputs
-                )
-                units = pending_nef_count + pending_frame_count
-            else:
-                units = len(checked_frames)
+            nef_paths = {
+                nef
+                for frame in checked_frames
+                if (nef := nef_source_path(frame)) is not None
+            }
+            pending_nef_count = 0
+            for nef in nef_paths:
+                cached_png = raw_outputs_state.get(_nef_state_key(nef))
+                if not cached_png or not Path(cached_png).is_file():
+                    pending_nef_count += 1
+            pending_frame_count = sum(
+                1
+                for frame in checked_frames
+                if export_name_for_frame(frame) not in exported_outputs
+            )
+            units = pending_nef_count + pending_frame_count
             if use_droplets:
                 pending_droplets = 0
                 for frame in checked_frames:
@@ -7320,7 +7337,7 @@ AutoRAW Compressor — инструмент пакетной обработки 
 
             for droplet_name in droplet_names:
                 paths = grouped[droplet_name]
-                droplet_exe = DROPLETS_DIR / droplet_name
+                droplet_exe = droplets_dir / droplet_name
                 if not droplet_exe.exists():
                     self.worker_events.put(("warning", token, f"Дроплет не найден:\n{droplet_exe}"))
                     continue
@@ -7521,8 +7538,6 @@ AutoRAW Compressor — инструмент пакетной обработки 
 
             for frame in checked_frames:
                 ensure_frame_crop(frame, aspect)
-                if not new_export and max(frame.image.size) < WORKING_MAX_SIDE:
-                    upgrade_frame_for_export(frame, aspect)
 
             output_dir = folder / folder.name
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -7625,24 +7640,6 @@ AutoRAW Compressor — инструмент пакетной обработки 
                     folder_stage_timings["crop"] += elapsed
                     exported_outputs.add(export_name)
                     persist_export_state()
-                    folder_droplet_exports.append((output_path, frame.frame))
-                    exported += 1
-                    folder_exported += 1
-                    done_units += 1
-                    advance_folder(export_name)
-            else:
-                for frame in checked_frames:
-                    if stop_now():
-                        break
-                    export_name = export_name_for_frame(frame)
-                    report_progress(f"Экспорт {folder.name}\\{export_name}")
-                    export_image = frame.image
-                    export_crop = frame.crop_box
-                    output = render_frame(frame, CANVAS_SIZE, source_image=export_image, crop_box=export_crop)
-                    if use_colorcor:
-                        output = apply_frame_colorcor(output, frame)
-                    output_path = output_dir / export_name
-                    _save_export_jpeg(output, output_path)
                     folder_droplet_exports.append((output_path, frame.frame))
                     exported += 1
                     folder_exported += 1
