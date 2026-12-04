@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Codepage="65001" Culture="ru-ru" Language="1049" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="DowngradeErrorMessage">Установлена более новая версия.</String>
+  <String Id="ShortcutDescription">Автокадрирование и экспорт фото</String>
+</WixLocalization>

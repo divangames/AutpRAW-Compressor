@@ -30,7 +30,7 @@ INSTALLER_BANNER_TOP = ROOT / "assets" / "image" / "icon_setup.png"
 INSTALLER_BANNER_SIDE = ROOT / "assets" / "image" / "installer_banner.png"
 WIXUI_BANNER_SIZE = (493, 58)
 WIXUI_DIALOG_SIZE = (493, 312)
-WIX_LOC = Path(__file__).resolve().parent / "msi" / "Product_ru-ru.wxl"
+WIX_LOC = Path(__file__).with_name("Product_ru-ru.wxl")
 
 
 def find_wix_bin() -> Path:
@@ -201,10 +201,16 @@ def run_candle(
     app_files_wxs: Path,
     ui_assets_dir: Path,
 ) -> list[Path]:
+    # Windows Installer compares only three fields. Pack feature and patch
+    # into the 16-bit build number so consecutive patch releases upgrade.
+    major, minor, feature, patch = map(int, package_version().split("."))
+    if max(major, minor, feature, patch) > 255:
+        raise ValueError("MSI version components must each fit in one byte")
+    msi_version = f"{major}.{minor}.{feature * 256 + patch}"
     defines = [
         f"-dSourceDir={DIST_DIR}",
         f"-dProductName={APP_NAME}",
-        f"-dProductVersion={package_version()}",
+        f"-dProductVersion={msi_version}",
         f"-dUiAssetsDir={ui_assets_dir}",
     ]
     objs: list[Path] = []
