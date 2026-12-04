@@ -13,7 +13,7 @@ from __future__ import annotations
 VERSION_MAJOR = 0
 VERSION_SEMI = 0
 VERSION_FEATURE = 2
-VERSION_PATCH = 16
+VERSION_PATCH = 18
 VERSION_CODENAME = "Alpha"
 
 APP_NAME = "AutoRAW Compressor"
@@ -27,4 +27,4 @@ VERSION = version_string()
 APP_TITLE = APP_NAME
 APP_TITLE_SHORT = APP_NAME
 
-# При смене версии обновите также VERSION и README.md в корне проекта.
+# Меняйте версию через `build.bat` -> Set project version.

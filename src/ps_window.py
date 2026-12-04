@@ -64,7 +64,7 @@ def wait_for_output_stable(
         last_key = key
         time.sleep(poll_interval_s)
 
-    return path.is_file() and path.stat().st_size > 0
+    return False
 
 
 def run_droplet_subprocess(

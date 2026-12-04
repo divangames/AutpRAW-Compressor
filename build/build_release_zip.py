@@ -15,8 +15,6 @@ from version import version_string  # noqa: E402
 
 DIST = ROOT / "dist" / "AutoRAWCompressor"
 OUT = ROOT / "dist"
-# CLI onefile (~33 MB) не нужен для автообновления GUI; уменьшает размер ZIP релиза.
-RELEASE_ZIP_SKIP = {"AutoRAW-Crop.exe"}
 
 
 def ensure_dist() -> None:
@@ -33,7 +31,7 @@ def build_zip() -> Path:
         out.unlink()
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for path in sorted(DIST.rglob("*")):
-            if path.is_file() and path.name not in RELEASE_ZIP_SKIP:
+            if path.is_file():
                 zf.write(path, path.relative_to(DIST).as_posix())
     size_mb = out.stat().st_size / (1024 * 1024)
     print(f"Release zip: {out} ({size_mb:.1f} MB)")

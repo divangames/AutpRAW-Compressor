@@ -1,20 +1,22 @@
-# Режимы экспорта — план и статус (обновлено 31.08.2026)
+# Режимы экспорта — план и статус (обновлено 30.09.2026)
 
 ## Реализовано
 
 В меню **Настройки → Режим экспорта** (сверху вниз):
 
-- **Новый** (`export_mode: "new"`) — пайплайн через RAW-дроплет в корне `droplets/`
-- **Другой цвет** (`export_mode: "other_color"`) — тот же пайплайн, дроплеты в `droplets/Bracing Light/`
+- **Стандартная обувь** (`export_mode: "new"`) — пайплайн через RAW-дроплет в корне `droplets/`
+- **Тёмная обувь** (`export_mode: "black_sneakers"`) — RAW и пост-дроплеты из `droplets/Black Sneakers/`
+- **Тени +20** (`export_mode: "shadows_20"`) — RAW-дроплет из `droplets/Shadow20/`, затем пайплайн «Стандартная обувь»
+- **Фото без света** (`export_mode: "other_color"`) — тот же пайплайн, дроплеты в `droplets/Bracing Light/`
 
 Настройка сохраняется в `ui_config.json`, передаётся в `export_worker(..., export_mode)`.
-Каталог дроплетов: `droplets_dir_for_export_mode(export_mode)`.
+Каталог пост-дроплетов: `droplets_dir_for_export_mode(export_mode)`, RAW-дроплет: `raw_droplet_for_export_mode(export_mode)`.
 
-Файлы: `src/autoraw_gui.py`, `src/ps_window.py`, `droplets/RAW.exe`, `droplets/Bracing Light/`, `src/app_paths.py`.
+Файлы: `src/autoraw_gui.py`, `src/ps_window.py`, `droplets/RAW.exe`, `droplets/Shadow20/`, `droplets/Bracing Light/`, `src/app_paths.py`.
 
 ---
 
-## Пайплайн «Новый» и «Другой цвет»
+## Пайплайн RAW-режимов
 
 После настройки кадрирования в GUI пользователь нажимает экспорт.
 
@@ -36,7 +38,7 @@
 
 Прогресс: **RAW: N/M** и **Кадрирование: N/M**.
 
-Пост-экспортные дроплеты (`01_drop.exe` …) берутся из того же каталога, что и `RAW.exe`. АвтоЭкшен — отдельно, если включён.
+Пост-экспортные дроплеты (`01_drop.exe` …) берутся из каталога режима. У **Тени +20** только `RAW.exe` берётся из `Shadow20/`, а пост-дроплеты — из корня `droplets/`. АвтоЭкшен — отдельно, если включён.
 
 ---
 
@@ -44,10 +46,12 @@
 
 | Режим | Путь |
 |---|---|
-| Новый | `droplets/` |
-| Другой цвет | `droplets/Bracing Light/` |
+| Стандартная обувь | `droplets/` |
+| Тёмная обувь | `droplets/Black Sneakers/` |
+| Тени +20 | RAW: `droplets/Shadow20/`; пост-дроплеты: `droplets/` |
+| Фото без света | `droplets/Bracing Light/` |
 
-Файлы в обоих каталогах: `RAW.exe`, `01_drop.exe`, `02-03-04-08_drop.exe`, `05-06-07_drop.exe`.
+В корне `droplets/` и `Bracing Light/` лежат `RAW.exe` и все пост-дроплеты. В `Shadow20/` нужен только `RAW.exe`.
 
 ---
 
@@ -74,7 +78,7 @@ output = render_frame(frame, CANVAS_SIZE, source_image=full_png, crop_box=scaled
 ## Ограничения
 
 - Нужен Adobe Photoshop + Camera Raw; в каталоге режима должен лежать `RAW.exe`
-  (`droplets/` или `droplets/Bracing Light/`)
+  (`droplets/`, `droplets/Shadow20/` или `droplets/Bracing Light/`)
 - Пакетная обработка долгая — окно PS сворачивается автоматически
 - Если в папке нет NEF для кадра — предупреждение, кадр пропускается
 
@@ -83,6 +87,6 @@ output = render_frame(frame, CANVAS_SIZE, source_image=full_png, crop_box=scaled
 ## Возможные доработки (не срочно)
 
 - Явное поведение для папок только с JPG (fallback на стандартный экспорт?)
-- Скрыть/затемнить панель цветокора в режиме «Новый»
+- Скрыть/затемнить панель цветокора в режиме «Стандартная обувь»
 - Пост-экспортные дроплеты тоже через `run_droplet_subprocess`
 - Уточнить подсчёт `total_units` прогресс-бара в пограничных сценариях

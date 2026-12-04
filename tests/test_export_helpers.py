@@ -8,6 +8,7 @@ from autoraw_crop import Box
 from autoraw_gui import (
     DROPLETS_DIR,
     DROPLETS_BRACING_DIRNAME,
+    DROPLETS_SHADOW20_DIRNAME,
     EXPORT_MODE_LABELS,
     EXPORT_STATE_FILE,
     FrameState,
@@ -15,10 +16,12 @@ from autoraw_gui import (
     _format_stage_timings_short,
     _has_export_checkpoint,
     _load_export_state,
+    _load_export_state_for_mode,
     _save_export_state,
     droplets_dir_for_export_mode,
     export_name_for_frame,
     is_raw_export_mode,
+    raw_droplet_for_export_mode,
     scale_crop_box,
 )
 
@@ -78,6 +81,23 @@ def test_export_checkpoint_roundtrip(tmp_path: Path) -> None:
     assert (output_dir / EXPORT_STATE_FILE).is_file()
 
 
+def test_export_checkpoint_is_not_reused_by_another_mode(tmp_path: Path) -> None:
+    output_dir = tmp_path / "shoot_A" / "shoot_A"
+    output_dir.mkdir(parents=True)
+    _save_export_state(
+        output_dir,
+        {
+            "export_mode": "shadows_20",
+            "raw_outputs": {},
+            "exported_outputs": [],
+            "droplet_outputs": [],
+        },
+    )
+
+    assert _load_export_state_for_mode(output_dir, "shadows_20")
+    assert _load_export_state_for_mode(output_dir, "new") == {}
+
+
 def test_version_file_matches_module() -> None:
     from version import version_string
 
@@ -86,10 +106,27 @@ def test_version_file_matches_module() -> None:
 
 
 def test_export_modes_and_droplet_dirs() -> None:
-    assert EXPORT_MODE_LABELS["new"] == "Новый"
-    assert EXPORT_MODE_LABELS["other_color"] == "Другой цвет"
+    assert EXPORT_MODE_LABELS["black_sneakers"] == "Тёмная обувь"
+    assert is_raw_export_mode("black_sneakers")
+    dark_dir = DROPLETS_DIR / "Black Sneakers"
+    assert droplets_dir_for_export_mode("black_sneakers") == dark_dir
+    assert raw_droplet_for_export_mode("black_sneakers") == dark_dir / "RAW.exe"
+    for name in ("RAW.exe", "01_drop.exe", "02-03-04-08_drop.exe", "05-06-07_drop.exe"):
+        assert (dark_dir / name).is_file()
+    assert EXPORT_MODE_LABELS["new"] == "Стандартная обувь"
+    assert EXPORT_MODE_LABELS["shadows_20"] == "Тени +20"
+    assert EXPORT_MODE_LABELS["other_color"] == "Фото без света"
     assert "standard" not in EXPORT_MODE_LABELS
     assert is_raw_export_mode("new")
+    assert is_raw_export_mode("shadows_20")
     assert is_raw_export_mode("other_color")
     assert droplets_dir_for_export_mode("new") == DROPLETS_DIR
+    assert droplets_dir_for_export_mode("shadows_20") == DROPLETS_DIR
     assert droplets_dir_for_export_mode("other_color") == DROPLETS_DIR / DROPLETS_BRACING_DIRNAME
+    assert raw_droplet_for_export_mode("new") == DROPLETS_DIR / "RAW.exe"
+    assert raw_droplet_for_export_mode("shadows_20") == (
+        DROPLETS_DIR / DROPLETS_SHADOW20_DIRNAME / "RAW.exe"
+    )
+    assert raw_droplet_for_export_mode("other_color") == (
+        DROPLETS_DIR / DROPLETS_BRACING_DIRNAME / "RAW.exe"
+    )

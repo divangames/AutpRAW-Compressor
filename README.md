@@ -1,6 +1,6 @@
 # AutoRAW Compressor
 
-**Версия: 0.0.2.16.Alpha**
+**Версия: 0.0.2.18.Alpha**
 
 <img width="1444" height="934" alt="image" src="https://github.com/user-attachments/assets/d46c6146-f43f-45e6-a735-7561586fade1" />
 
@@ -47,7 +47,7 @@
 - **Автокадрирование** — детектор товара, правила из `rules/`, нормализованный crop `0..1` для полного RAW в Photoshop.
 - **RAW без полной конвертации** — из NEF/DNG берётся встроенный JPEG, рабочее превью до 1200 px по длинной стороне.
 - **GUI** — дерево папок, до 8 превью, автонумерация кадров по search-эталонам, **ручной выбор номера** по клику на бейдж, ручной сдвиг/масштаб/поворот, цветокор, панель **«Эталон»** для сравнения с образцом, дроплеты Photoshop, экспорт отмеченных кадров.
-- **Режим экспорта** — **Новый** (`droplets/RAW.exe` и пост-дроплеты в корне `droplets/`) и **Другой цвет** (те же шаги, дроплеты в `droplets/Bracing Light/`); **Настройки → Режим экспорта**.
+- **Режим экспорта** — **Стандартная обувь** (`droplets/RAW.exe`), **Тёмная обувь** (RAW и пост-дроплеты из `droplets/Black Sneakers/`), **Тени +20** (`droplets/Shadow20/RAW.exe`, затем пост-дроплеты из корня `droplets/`) и **Фото без света** (все дроплеты в `droplets/Bracing Light/`); **Настройки → Режим экспорта**.
 - **АвтоЭкшен** (`AutoAction/`) — отдельное приложение для пакетной обработки 1.jpg–8.jpg через Photoshop-дроплеты (версия совпадает с основным продуктом).
 - **CLI** — пакетная обработка в `output/` с debug-превью и `crop_plan.json` / `crop_plan.jsx`.
 - **Portable-сборка** — `dist/AutoRAWCompressor/` с exe и всеми ресурсами.
@@ -91,7 +91,7 @@ run_autocrop.bat
 | `run_gui.bat` | Графический интерфейс |
 | `run_autocrop.bat` | CLI: автокадрирование в `output/` |
 | `run_tests.bat` | pytest: регрессионные тесты |
-| `build.bat` | Меню сборки / очистки / запуск dist |
+| `build.bat` | Сборка, смена версии, commit + push в GitHub, очистка и запуск dist |
 | `sync_github.bat` | Push в GitHub (основной remote) |
 | `sync_gitverse.bat` | Push в GitVerse (зеркало кода) |
 | `sync_all.bat` | Push в GitHub и GitVerse |
@@ -102,6 +102,8 @@ run_autocrop.bat
 build.bat build    rem собрать dist\AutoRAWCompressor
 build.bat clean    rem удалить dist и кэш сборки
 build.bat run      rem запустить GUI из dist
+build.bat version 0.0.2.17.Alpha  rem синхронизировать версию
+build.bat push "release: 0.0.2.17.Alpha"  rem commit + push в GitHub
 ```
 
 ## Правила кадрирования
@@ -141,7 +143,7 @@ Compressor/
 ├── reference/           # референсные JPG (в т.ч. original/etalon/ для GUI)
 ├── assets/image/        # favicon.png, icon_AutoAction.png
 ├── color/               # XMP-профиль
-├── droplets/            # Photoshop droplet: корень (Новый), Bracing Light/ (Другой цвет)
+├── droplets/            # Photoshop droplets: корень, Black Sneakers/, Shadow20/ и Bracing Light/
 ├── build/               # PyInstaller, publish_github_release.py
 ├── test/                # локальные RAW/JPG (в .gitignore)
 ├── output/              # результаты CLI (в .gitignore)
@@ -162,6 +164,8 @@ Compressor/
 - `*.layout.jpg` — предпросмотр на холсте 1400×1050
 - `crop_plan.json` — план кадрирования
 - `crop_plan.jsx` — заготовка для Photoshop
+
+При одинаковых именах снимков CLI сохраняет их превью в соответствующих подпапках. Повреждённый файл получает статус `error` в плане. CLI продолжает пакет и возвращает код 1 после записи планов, если возникли ошибки.
 
 ## Сборка portable
 
@@ -237,7 +241,7 @@ sync_gitverse.bat
 
 ## Версионирование
 
-Текущая версия задаётся в [`src/version.py`](src/version.py) (дубликат строки — [`VERSION`](VERSION), шапка README).
+Текущая версия задаётся через пунк **Set project version** в `build.bat` или командой `build.bat version X.Y.Z.W.Codename`. Скрипт синхронизирует [`VERSION`](VERSION), [`src/version.py`](src/version.py), README и Windows-метаданны EXE.
 
 | Компонент | Поле в `version.py` | Назначение |
 |-----------|---------------------|------------|
@@ -247,7 +251,7 @@ sync_gitverse.bat
 | `W` | `VERSION_PATCH` | Мелкие исправления и мелкие нововведения |
 | Codename | `VERSION_CODENAME` | Название сборки (`Alpha`, `Beta`, …) |
 
-Строка версии: `X.Y.Z.W.Codename` (сейчас **0.0.2.16.Alpha**).
+Строка версии: `X.Y.Z.W.Codename` (сейчас **0.0.2.18.Alpha**).
 
 Отображается в заголовке GUI, `--version` CLI, меню `build.bat` и `dist/README.txt` после сборки.
 

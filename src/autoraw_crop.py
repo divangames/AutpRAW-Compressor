@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from collections import Counter
 from io import BytesIO
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -513,7 +514,7 @@ def target_aspect(reference_dir: Path | None) -> float:
 
 
 def frame_id(path: Path) -> str:
-    digits = "".join(ch for ch in path.stem if ch.isdigit())
+    digits = "".join(ch for ch in path.stem if ch.isdecimal())
     if not digits:
         return path.stem
     return f"{int(digits):02d}"
@@ -754,6 +755,8 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(args.input)
+    if not root.exists():
+        parser.error(f"Input does not exist: {root}")
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -761,12 +764,30 @@ def main() -> int:
     aspect = target_aspect(reference_dir)
     results: list[CropResult] = []
 
-    for path in image_files(root):
+    output_root = output_dir.resolve()
+    input_root = root.resolve()
+    paths = list(image_files(root))
+    if output_root != input_root and output_root.is_relative_to(input_root):
+        paths = [path for path in paths if not path.resolve().is_relative_to(output_root)]
+    elif output_root == input_root:
+        paths = [path for path in paths if not path.name.lower().endswith((".preview.jpg", ".debug.jpg", ".layout.jpg"))]
+    if not paths:
+        parser.error(f"No input images found in {root}")
+    names = Counter(path.name.casefold() for path in paths)
+    for path in paths:
         try:
-            result = process_file(path, output_dir, aspect, args.padding)
+            dest = output_dir
+            if names[path.name.casefold()] > 1:
+                dest = output_dir / path.parent.relative_to(root)
+                dest.mkdir(parents=True, exist_ok=True)
+            result = process_file(path, dest, aspect, args.padding)
         except Exception as exc:
+            frame = frame_id(path)
+            rule = LAYOUT_RULES.get(frame)
             result = CropResult(
                 source=str(path),
+                frame=frame,
+                rule=rule.name if rule else "auto padding",
                 preview_size=(0, 0),
                 object_box={},
                 crop_box={},
@@ -783,7 +804,7 @@ def main() -> int:
     )
     write_photoshop_jsx(results, output_dir / "crop_plan.jsx")
     print(f"Saved {plan_path}")
-    return 0
+    return int(any(result.status.startswith("error:") for result in results))
 
 
 if __name__ == "__main__":

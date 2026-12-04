@@ -6,6 +6,8 @@ import sys
 import queue
 import subprocess
 import threading
+from contextlib import contextmanager
+from tempfile import NamedTemporaryFile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # Windows: locale cp1251 ломает чтение stdout wmic/nvidia-smi/дроплетов в _readerthread
@@ -262,11 +264,9 @@ def _save_theme_choice(choice: str) -> None:
 
 
 def _load_export_mode_choice() -> str:
-    """Новый или Другой цвет; устаревший «Стандартный» сводится к Новому."""
+    """Доступные RAW-режимы; устаревшее значение `standard` сводится к `new`."""
     v = str(_load_config().get("export_mode", "new") or "new")
-    if v == EXPORT_MODE_OTHER_COLOR:
-        return EXPORT_MODE_OTHER_COLOR
-    return EXPORT_MODE_NEW
+    return v if v in RAW_EXPORT_MODES else EXPORT_MODE_NEW
 
 
 def _save_export_mode_choice(choice: str) -> None:
@@ -330,13 +330,18 @@ def _load_frame_layouts() -> dict[str, dict[str, float]]:
 
 
 EXPORT_MODE_NEW = "new"
+EXPORT_MODE_SHADOWS_20 = "shadows_20"
 EXPORT_MODE_OTHER_COLOR = "other_color"
-RAW_EXPORT_MODES = (EXPORT_MODE_NEW, EXPORT_MODE_OTHER_COLOR)
+EXPORT_MODE_DARK = "black_sneakers"
 
 EXPORT_MODE_LABELS = {
-    EXPORT_MODE_NEW: "Новый",
-    EXPORT_MODE_OTHER_COLOR: "Другой цвет",
+    EXPORT_MODE_NEW: "Стандартная обувь",
+    EXPORT_MODE_DARK: "Тёмная обувь",
+    EXPORT_MODE_SHADOWS_20: "Тени +20",
+    EXPORT_MODE_OTHER_COLOR: "Фото без света",
 }
+
+RAW_EXPORT_MODES = tuple(EXPORT_MODE_LABELS)
 
 LOAD_MODE_LABELS = {
     "standard": "Старый",
@@ -392,6 +397,7 @@ STANDARD_TEMPERATURE = 5017
 STANDARD_TINT = 0
 DROPLETS_DIR = resource_path("droplets")
 DROPLETS_BRACING_DIRNAME = "Bracing Light"
+DROPLETS_SHADOW20_DIRNAME = "Shadow20"
 RAW_DROPLET_NAME = "RAW.exe"
 DROPLET_BY_FRAME = {
     "01": "01_drop.exe",
@@ -413,15 +419,24 @@ RAW_PNG_STABLE_QUIET_S = 2.0
 
 
 def is_raw_export_mode(mode: str) -> bool:
-    """Оба режима экспорта идут через RAW.exe и полный PNG."""
+    """Эти режимы экспорта идут через RAW.exe и полный PNG."""
     return mode in RAW_EXPORT_MODES
 
 
 def droplets_dir_for_export_mode(mode: str) -> Path:
-    """Каталог дроплетов: корень droplets или droplets/Bracing Light."""
+    """Каталог пост-дроплетов для выбранного режима."""
+    if mode == EXPORT_MODE_DARK:
+        return DROPLETS_DIR / "Black Sneakers"
     if mode == EXPORT_MODE_OTHER_COLOR:
         return DROPLETS_DIR / DROPLETS_BRACING_DIRNAME
     return DROPLETS_DIR
+
+
+def raw_droplet_for_export_mode(mode: str) -> Path:
+    """Путь к RAW.exe: «Тени +20» имеет свой предварительный дроплет."""
+    if mode == EXPORT_MODE_SHADOWS_20:
+        return DROPLETS_DIR / DROPLETS_SHADOW20_DIRNAME / RAW_DROPLET_NAME
+    return droplets_dir_for_export_mode(mode) / RAW_DROPLET_NAME
 
 
 @dataclass
@@ -910,11 +925,32 @@ def _load_export_state(output_dir: Path) -> dict[str, object]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _load_export_state_for_mode(output_dir: Path, export_mode: str) -> dict[str, object]:
+    """Возобновлять можно только checkpoint того же режима экспорта."""
+    state = _load_export_state(output_dir)
+    if not state:
+        return {}
+    # Checkpoint-файлы до добавления поля относятся к текущему режиму «Стандартный».
+    saved_mode = str(state.get("export_mode", EXPORT_MODE_NEW))
+    return state if saved_mode == export_mode else {}
+
+
+@contextmanager
+def _atomic_export_file(target: Path):
+    temp = NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False)
+    path = Path(temp.name)
+    try:
+        with temp:
+            yield temp
+        path.replace(target)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def _save_export_state(output_dir: Path, state: dict[str, object]) -> None:
-    _export_state_path(output_dir).write_text(
-        json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True),
-        encoding="utf-8",
-    )
+    data = json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True)
+    with _atomic_export_file(_export_state_path(output_dir)) as temp:
+        temp.write(data.encode("utf-8"))
 
 
 def _state_raw_outputs(state: dict[str, object]) -> dict[str, str]:
@@ -944,9 +980,13 @@ def _nef_state_key(path: Path) -> str:
     return str(path.resolve()).lower()
 
 
-def _has_export_checkpoint(folder: Path) -> bool:
+def _has_export_checkpoint(folder: Path, export_mode: str | None = None) -> bool:
     output_dir = folder / folder.name
-    state = _load_export_state(output_dir)
+    state = (
+        _load_export_state_for_mode(output_dir, export_mode)
+        if export_mode is not None
+        else _load_export_state(output_dir)
+    )
     if not state:
         return False
     raw_outputs = _state_raw_outputs(state)
@@ -1228,7 +1268,8 @@ def _save_export_jpeg(output: Image.Image, output_path: Path) -> None:
     icc = _srgb_icc_profile()
     if icc:
         save_kwargs["icc_profile"] = icc
-    output.save(output_path, **save_kwargs)
+    with _atomic_export_file(output_path) as temp:
+        output.save(temp, **save_kwargs)
 
 
 def position_frame_number(index: int) -> str:
@@ -1547,6 +1588,9 @@ class AutoRawGui(tk.Tk):
         self._menubar_frame: tk.Frame | None = None
         self._toolbar_bar: tk.Frame | None = None
 
+        self._folder_scroll_pixels = 0.0
+        self._folder_scroll_timer = None
+        self.bind("<MouseWheel>", self._on_folder_list_wheel, add="+")
         self._build_ui()
         ensure_ui_config()
         self._set_window_icon()
@@ -1636,6 +1680,8 @@ class AutoRawGui(tk.Tk):
             self._menubar_frame.destroy()
             self._menubar_frame = None
         self._build_menubar(before=self._toolbar_bar)
+        for folder in self.folder_states:
+            self._refresh_folder_checkpoint_badge(folder)
         label = EXPORT_MODE_LABELS.get(mode, mode)
         self.set_progress(self.progress_var.get(), f"Режим экспорта: {label}")
 
@@ -2226,6 +2272,9 @@ class AutoRawGui(tk.Tk):
             row.pack(fill=tk.X, padx=4, pady=0)
             row.pack_propagate(False)
 
+            if "checked" in item:
+                tk.Label(row, text="✓" if item["checked"] else "", width=2,
+                         bg=FIG_PANEL, fg=FIG_ACCENT, font=("Segoe UI", 10)).pack(side=tk.LEFT)
             tk.Label(row, text=label, bg=FIG_PANEL, fg=FIG_TEXT,
                      font=("Segoe UI", 9), anchor=tk.W, padx=10).pack(
                 side=tk.LEFT, fill=tk.BOTH, expand=True
@@ -2509,14 +2558,11 @@ class AutoRawGui(tk.Tk):
 
         # ── Настройки ────────────────────────────────────────────────
         export_mode_items: list[dict[str, object]] = []
-        for _lbl, _mode in (
-            ("Новый", EXPORT_MODE_NEW),
-            ("Другой цвет", EXPORT_MODE_OTHER_COLOR),
-        ):
+        for _mode, _lbl in EXPORT_MODE_LABELS.items():
             _is_cur = self._export_mode_choice == _mode
             export_mode_items.append(
                 dict(
-                    label=("✓  " if _is_cur else "    ") + _lbl,
+                    label=_lbl, checked=_is_cur,
                     command=lambda m=_mode: self._change_export_mode(m),
                 )
             )
@@ -2675,8 +2721,6 @@ class AutoRawGui(tk.Tk):
 
         self._folder_list_inner.bind("<Configure>", _folder_list_inner_configure)
         self._folder_list_canvas.bind("<Configure>", _folder_list_canvas_configure)
-        self._folder_list_canvas.bind("<Enter>", lambda _e: self._bind_folder_list_wheel(True))
-        self._folder_list_canvas.bind("<Leave>", lambda _e: self._bind_folder_list_wheel(False))
 
         # left separator
         tk.Frame(body, bg=FIG_BORDER, width=1).pack(side=tk.LEFT, fill=tk.Y)
@@ -3853,12 +3897,6 @@ class AutoRawGui(tk.Tk):
         first_folder = found[0]
         self.after(0, lambda: self.select_folder(first_folder))
 
-    def _bind_folder_list_wheel(self, active: bool) -> None:
-        if active:
-            self._folder_list_canvas.bind_all("<MouseWheel>", self._on_folder_list_wheel)
-        else:
-            self._folder_list_canvas.unbind_all("<MouseWheel>")
-
     def _on_folder_list_wheel(self, event: tk.Event) -> None:
         if not self._folder_list_canvas.winfo_exists():
             return
@@ -3868,9 +3906,25 @@ class AutoRawGui(tk.Tk):
             return
         while widget is not None:
             if widget is self._folder_list_canvas:
-                self._folder_list_canvas.yview_scroll(int(-event.delta / 120), "units")
+                self._folder_scroll_pixels -= event.delta * 0.35
+                if self._folder_scroll_timer is None:
+                    self._advance_folder_scroll()
                 return
             widget = widget.master  # type: ignore[assignment]
+
+    def _advance_folder_scroll(self) -> None:
+        self._folder_scroll_timer = None
+        canvas = self._folder_list_canvas
+        bounds = canvas.bbox("all")
+        if not bounds or bounds[3] - bounds[1] <= canvas.winfo_height():
+            self._folder_scroll_pixels = 0
+            return
+        remaining = self._folder_scroll_pixels
+        step = remaining if abs(remaining) < 3 else remaining * 0.35
+        canvas.yview_moveto(canvas.yview()[0] + step / (bounds[3] - bounds[1]))
+        self._folder_scroll_pixels -= step
+        if self._folder_scroll_pixels:
+            self._folder_scroll_timer = self.after(16, self._advance_folder_scroll)
 
     def _folder_photo_count(self, folder: Path, state: FolderState) -> int:
         if state.image_count is not None:
@@ -3909,6 +3963,10 @@ class AutoRawGui(tk.Tk):
     def _show_folder_context_menu(self, folder: Path, event: tk.Event) -> str:
         self.select_folder(folder)
         menu = tk.Menu(self, tearoff=0, bg=FIG_PANEL, fg=FIG_TEXT, activebackground=FIG_PANEL_L)
+        detail = self._folder_row_widgets.get(folder.resolve(), {}).get("export_detail")
+        if detail:
+            menu.add_command(label="Результат экспорта…",
+                             command=lambda: messagebox.showinfo(folder.name, detail))
         has_checkpoint = _has_export_checkpoint(folder)
         menu.add_command(
             label="Сбросить checkpoint" if has_checkpoint else "Checkpoint не найден",
@@ -3981,7 +4039,9 @@ class AutoRawGui(tk.Tk):
             return
         if self._export_running:
             return
-        if is_raw_export_mode(self._export_mode_choice) and _has_export_checkpoint(folder):
+        if is_raw_export_mode(self._export_mode_choice) and _has_export_checkpoint(
+            folder, self._export_mode_choice
+        ):
             row["status_var"].set("resume")
             row["status_lbl"].configure(fg=FIG_ACCENT)
         else:
@@ -6504,11 +6564,14 @@ AutoRAW Compressor — инструмент пакетной обработки 
 
 **Настройки → Режим экспорта:**
 
-- **Новый** — для каждого NEF запускается дроплет `droplets/RAW.exe`
+- **Стандартная обувь** — для каждого NEF запускается дроплет `droplets/RAW.exe`
   (Photoshop + Camera Raw), сохраняется PNG полного разрешения в папке съёмки,
   затем AutoRAW кадрирует по полному кадру. Пост-дроплеты из `droplets/`.
   Цветокор из GUI не применяется (коррекция в RAW-дроплете). Прогресс: фазы «RAW» и «Кадрирование».
-- **Другой цвет** — тот же пайплайн, дроплеты из `droplets/Bracing Light/`
+- **Тёмная обувь** — RAW-дроплет и пост-дроплеты из папки `droplets/Black Sneakers/`.
+- **Тени +20** — тот же пайплайн, но первый RAW-этап идёт через
+  `droplets/Shadow20/RAW.exe`; пост-дроплеты берутся из `droplets/`, как у режима «Стандартная обувь».
+- **Фото без света** — тот же пайплайн, дроплеты из `droplets/Bracing Light/`
   (`RAW.exe` и `01_drop` / `02-03-04-08_drop` / `05-06-07_drop`).
 
 После экспорта при необходимости включите **Дроплет** или **АвтоЭкшен** в меню **Инструменты → Включить инструменты**.
@@ -7147,7 +7210,11 @@ AutoRAW Compressor — инструмент пакетной обработки 
         root_hint = self.root_folder.name if self.root_folder else ""
         resumed_count = 0
         if is_raw_export_mode(export_mode):
-            resumed_count = sum(1 for folder in checked_folders if _has_export_checkpoint(folder))
+            resumed_count = sum(
+                1
+                for folder in checked_folders
+                if _has_export_checkpoint(folder, export_mode)
+            )
         if resumed_count:
             resume_note = f" · resume: {resumed_count}"
         else:
@@ -7182,6 +7249,20 @@ AutoRAW Compressor — инструмент пакетной обработки 
         use_autoaction: bool,
         export_mode: str = "new",
     ) -> None:
+        try:
+            self._export_folders(token, checked_folders, use_droplets, use_colorcor, use_autoaction, export_mode)
+        except Exception as exc:
+            self.worker_events.put(("export_error", token, str(exc)))
+
+    def _export_folders(
+        self,
+        token: int,
+        checked_folders: list[Path],
+        use_droplets: bool,
+        use_colorcor: bool,
+        use_autoaction: bool,
+        export_mode: str = "new",
+    ) -> None:
         exported = 0
         droplet_processed = 0
         exported_dirs: list[Path] = []
@@ -7190,9 +7271,9 @@ AutoRAW Compressor — инструмент пакетной обработки 
         job = self._export_job
         new_export = is_raw_export_mode(export_mode)
         droplets_dir = droplets_dir_for_export_mode(export_mode)
-        raw_droplet = droplets_dir / RAW_DROPLET_NAME
+        raw_droplet = raw_droplet_for_export_mode(export_mode)
         raw_droplet_warned = False
-        intermediate_pngs: list[Path] = []
+        folder_errors: list[str] = []
         stage_timings: dict[str, float] = {"raw": 0.0, "crop": 0.0, "droplet": 0.0}
         total_units = 0
         folder_units: dict[Path, int] = {}
@@ -7202,7 +7283,11 @@ AutoRAW Compressor — инструмент пакетной обработки 
             if not folder_state:
                 return 1
             output_dir = folder / folder.name
-            export_state = _load_export_state(output_dir) if new_export and output_dir.exists() else {}
+            export_state = (
+                _load_export_state_for_mode(output_dir, export_mode)
+                if new_export and output_dir.exists()
+                else {}
+            )
             raw_outputs_state = _state_raw_outputs(export_state) if export_state else {}
             exported_outputs = (
                 {name for name in _state_files(export_state, "exported_outputs") if (output_dir / name).is_file()}
@@ -7266,163 +7351,78 @@ AutoRAW Compressor — инструмент пакетной обработки 
             pause_note = " · пауза" if job.paused else ""
             self.worker_events.put(("progress", token, done_units, total_units, f"{label}{pause_note}", eta))
 
-        def warn(text: str) -> None:
-            self.worker_events.put(("warning", token, text))
+        folder_warnings: list[str] = []
+        warn = folder_warnings.append
 
         def run_folder_droplets(
             folder_exports: list[tuple[Path, str]],
             folder_name: str,
-            *,
-            done_outputs: set[str] | None = None,
-            mark_done: Callable[[str], None] | None = None,
-            on_unit_done: Callable[[str], None] | None = None,
+            folder_stage_timings: dict[str, float],
+            exported_outputs: set[str],
+            droplet_outputs: set[str],
+            persist: Callable[[], None],
+            advance_folder: Callable[[str], None],
         ) -> None:
             nonlocal droplet_processed, done_units
-            if not use_droplets or not folder_exports:
-                return
             grouped: dict[str, list[Path]] = {}
-            for output_path, frame in folder_exports:
-                droplet_name = DROPLET_BY_FRAME.get(frame)
-                if not droplet_name:
-                    continue
-                grouped.setdefault(droplet_name, []).append(output_path)
+            for path, frame in folder_exports:
+                if path.name not in droplet_outputs:
+                    grouped.setdefault(DROPLET_BY_FRAME[frame], []).append(path)
 
-            droplet_names = [name for name in DROPLET_RUN_ORDER if name in grouped]
-            droplet_names.extend(name for name in grouped if name not in DROPLET_RUN_ORDER)
-
-            def finalize_droplet_output(
-                droplet_name: str,
-                output_path: Path,
-                before_stat: os.stat_result,
-                result_returncode: int,
-                stderr_text: str,
-                stdout_text: str,
-            ) -> None:
+            def run_post(exe: Path, paths: list[Path]) -> None:
                 nonlocal droplet_processed, done_units
-                wait_for_output_stable(output_path, before_stat)
-                after_exists = output_path.exists()
-                after_stat = output_path.stat() if after_exists else None
-                changed = bool(
-                    after_stat
-                    and (
-                        after_stat.st_mtime_ns != before_stat.st_mtime_ns
-                        or after_stat.st_size != before_stat.st_size
-                    )
-                )
-                soft_success = (
-                    result_returncode == 1
-                    and after_exists
-                    and after_stat is not None
-                    and after_stat.st_size > 0
-                    and not stderr_text
-                    and (changed or not stdout_text)
-                )
-                if result_returncode != 0 and not soft_success:
-                    error_text = stderr_text or stdout_text or f"code {result_returncode}"
-                    self.worker_events.put(
-                        (
-                            "warning",
-                            token,
-                            f"Ошибка дроплета {droplet_name} для {output_path.name}:\n{error_text}",
-                        )
-                    )
-                droplet_processed += 1
-                if done_outputs is not None:
-                    done_outputs.add(output_path.name)
-                if mark_done is not None:
-                    mark_done(output_path.name)
-                done_units += 1
-                if on_unit_done:
-                    on_unit_done(f"Дроплет {droplet_name}")
+                before = {path: path.stat() for path in paths}
+                # Photoshop edits JPEGs in place. A retry must start from a clean crop
+                # if the process stops after writing only part of its output.
+                exported_outputs.difference_update(path.name for path in paths)
+                persist()
+                report_progress(f"Дроплет {exe.name}: {folder_name} ({len(paths)} файлов)")
+                started = time.monotonic()
+                try:
+                    result = run_droplet_subprocess([str(exe), *map(str, paths)])
+                except OSError as exc:
+                    warn(f"Не удалось запустить {exe.name}: {exc}")
+                    return
+                finally:
+                    elapsed = time.monotonic() - started
+                    stage_timings["droplet"] += elapsed
+                    folder_stage_timings["droplet"] += elapsed
 
-            for droplet_name in droplet_names:
-                paths = grouped[droplet_name]
-                droplet_exe = droplets_dir / droplet_name
-                if not droplet_exe.exists():
-                    self.worker_events.put(("warning", token, f"Дроплет не найден:\n{droplet_exe}"))
-                    continue
-                pending_paths = [
-                    output_path
-                    for output_path in paths
-                    if not (done_outputs is not None and output_path.name in done_outputs and output_path.is_file())
-                ]
-                if not pending_paths:
-                    continue
+                if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr):
+                    warn(f"Ошибка дроплета {exe.name}: {result.stderr or result.stdout or result.returncode}")
+                    if len(paths) > 1 and result.stderr == "timeout":
+                        for path in paths:
+                            if stop_now():
+                                break
+                            # Only retry untouched files in place after a batch timeout.
+                            if not path.is_file():
+                                continue
+                            stat = path.stat()
+                            if (stat.st_mtime_ns, stat.st_size) == (before[path].st_mtime_ns, before[path].st_size):
+                                run_post(exe, [path])
+                    return
+                for path in paths:
+                    if not wait_for_output_stable(path, before[path]) or not path.is_file():
+                        continue
+                    after = path.stat()
+                    changed = (after.st_mtime_ns, after.st_size) != (before[path].st_mtime_ns, before[path].st_size)
+                    if not after.st_size or (result.returncode == 1 and not changed):
+                        continue
+                    exported_outputs.add(path.name)
+                    droplet_outputs.add(path.name)
+                    persist()
+                    droplet_processed += 1
+                    done_units += 1
+                    advance_folder(exe.name)
 
-                if len(pending_paths) > 1:
-                    report_progress(f"Дроплет {droplet_name}: {folder_name} ({len(pending_paths)} файлов)")
-                    before_stats = {path: path.stat() for path in pending_paths}
-                    try:
-                        stage_started = time.monotonic()
-                        batch_result = run_droplet_subprocess([str(droplet_exe), *[str(path) for path in pending_paths]])
-                        batch_failed = batch_result.returncode == -1 and batch_result.stderr == "timeout"
-                        if not batch_failed:
-                            stderr_text = (batch_result.stderr or "").strip()
-                            stdout_text = (batch_result.stdout or "").strip()
-                            for output_path in pending_paths:
-                                finalize_droplet_output(
-                                    droplet_name,
-                                    output_path,
-                                    before_stats[output_path],
-                                    batch_result.returncode,
-                                    stderr_text,
-                                    stdout_text,
-                                )
-                            batch_elapsed = time.monotonic() - stage_started
-                            stage_timings["droplet"] += batch_elapsed
-                            folder_stage_timings["droplet"] += batch_elapsed
-                            continue
-                        self.worker_events.put(
-                            (
-                                "warning",
-                                token,
-                                f"Пакетный запуск {droplet_name} не успел, откат на пофайловый режим.",
-                            )
-                        )
-                    except Exception as exc:
-                        self.worker_events.put(
-                            (
-                                "warning",
-                                token,
-                                f"Пакетный запуск {droplet_name} не удался, откат на пофайловый режим:\n{exc}",
-                            )
-                        )
+            for name in DROPLET_RUN_ORDER:
+                if stop_now():
+                    return
+                paths = grouped.get(name)
+                if paths:
+                    run_post(droplets_dir / name, paths)
 
-                for output_path in pending_paths:
-                    if stop_now():
-                        return
-                    report_progress(f"Дроплет {droplet_name}: {folder_name}\\{output_path.name}")
-                    try:
-                        before_stat = output_path.stat()
-                        stage_started = time.monotonic()
-                        result = run_droplet_subprocess([str(droplet_exe), str(output_path)])
-                        if result.returncode == -1 and result.stderr == "timeout":
-                            self.worker_events.put(
-                                (
-                                    "warning",
-                                    token,
-                                    f"Таймаут дроплета {droplet_name} для {output_path.name}",
-                                )
-                            )
-                        elapsed = time.monotonic() - stage_started
-                        stage_timings["droplet"] += elapsed
-                        folder_stage_timings["droplet"] += elapsed
-                        stderr_text = (result.stderr or "").strip()
-                        stdout_text = (result.stdout or "").strip()
-                        finalize_droplet_output(
-                            droplet_name,
-                            output_path,
-                            before_stat,
-                            result.returncode,
-                            stderr_text,
-                            stdout_text,
-                        )
-                    except Exception as exc:
-                        self.worker_events.put(
-                            ("warning", token, f"Не удалось запустить дроплет {droplet_name}:\n{exc}")
-                        )
-
-        def run_raw_droplet(nef_path: Path) -> Path | None:
+        def run_raw_droplet(nef_path: Path, folder_stage_timings: dict[str, float]) -> Path | None:
             nonlocal raw_droplet_warned
             if not raw_droplet.is_file():
                 if not raw_droplet_warned:
@@ -7441,11 +7441,12 @@ AutoRAW Compressor — инструмент пакетной обработки 
                 warn(f"Не удалось запустить {RAW_DROPLET_NAME} для {nef_path.name}:\n{exc}")
                 return None
             stderr_text = (result.stderr or "").strip()
-            if result.returncode != 0 and stderr_text:
+            if result.returncode not in (0, 1) or (result.returncode == 1 and stderr_text):
                 warn(
                     f"Дроплет {RAW_DROPLET_NAME} для {nef_path.name}:\n"
                     f"{stderr_text or result.stdout or f'code {result.returncode}'}"
                 )
+                return None
             png_path = _find_droplet_png(before, folder, timeout_s=RAW_PNG_TIMEOUT_S)
             if png_path is None:
                 warn(f"После {RAW_DROPLET_NAME} не найден PNG для {nef_path.name}")
@@ -7484,13 +7485,11 @@ AutoRAW Compressor — инструмент пакетной обработки 
                 return None
             return png_path
 
-        for folder in checked_folders:
-            if stop_now():
-                break
-
-            folder_state = self.folder_states.get(folder)
-            if not folder_state:
-                continue
+        def export_folder(folder: Path) -> None:
+            nonlocal done_units, exported
+            folder_state = self.folder_states[folder]
+            load_failed = False
+            intermediate_pngs: set[Path] = set()
 
             folder_key = folder.resolve()
             folder_total = folder_units.get(folder_key, 1)
@@ -7521,20 +7520,22 @@ AutoRAW Compressor — инструмент пакетной обработки 
                     try:
                         loaded.append((path, _open_preview_for_profile(path, export_profile)))
                     except Exception as exc:
+                        load_failed = True
                         warn(f"Не удалось открыть {path.name}:\n{exc}")
                     done_units += 1
                     advance_folder(path.name)
                 if stop_now():
-                    break
+                    return
                 frames = build_frame_states(loaded, aspect, export_profile)
-                folder_state.frames = frames
+                if not load_failed:
+                    folder_state.frames = frames
 
             checked_frames = [frame for frame in frames if frame.checked]
             if not checked_frames:
-                self.worker_events.put(
-                    ("folder_export", token, folder_key, "done", 100, "Готово")
-                )
-                continue
+                if load_failed or not frames:
+                    raise ValueError("Нет доступных кадров для экспорта")
+                self.worker_events.put(("folder_export", token, folder_key, "skipped", 0, "Пропущено"))
+                return
 
             for frame in checked_frames:
                 ensure_frame_crop(frame, aspect)
@@ -7543,7 +7544,7 @@ AutoRAW Compressor — инструмент пакетной обработки 
             output_dir.mkdir(parents=True, exist_ok=True)
             folder_exported = 0
             folder_droplet_exports: list[tuple[Path, str]] = []
-            export_state = _load_export_state(output_dir)
+            export_state = _load_export_state_for_mode(output_dir, export_mode)
             raw_outputs_state = _state_raw_outputs(export_state)
             exported_outputs = {
                 name for name in _state_files(export_state, "exported_outputs") if (output_dir / name).is_file()
@@ -7553,6 +7554,7 @@ AutoRAW Compressor — инструмент пакетной обработки 
             }
 
             def persist_export_state() -> None:
+                export_state["export_mode"] = export_mode
                 _state_set_files(export_state, "exported_outputs", exported_outputs)
                 _state_set_files(export_state, "droplet_outputs", droplet_outputs)
                 _save_export_state(output_dir, export_state)
@@ -7576,24 +7578,22 @@ AutoRAW Compressor — инструмент пакетной обработки 
                     report_progress(f"RAW: {raw_done}/{raw_total} — {folder.name}\\{nef_path.name}")
                     nef_key = _nef_state_key(nef_path)
                     png_path: Path | None = None
-                    created_raw = False
                     cached_png = raw_outputs_state.get(nef_key)
                     if cached_png:
                         cached_path = Path(cached_png)
                         if cached_path.is_file():
                             png_path = cached_path
                     if png_path is None:
-                        png_path = run_raw_droplet(nef_path)
+                        png_path = run_raw_droplet(nef_path, folder_stage_timings)
                         if png_path is not None:
-                            created_raw = True
                             raw_outputs_state[nef_key] = str(png_path)
                             persist_export_state()
                     done_units += 1
                     advance_folder(nef_path.name)
                     if png_path is not None:
                         acr_outputs[nef_path] = png_path
-                        if created_raw and png_path not in intermediate_pngs:
-                            intermediate_pngs.append(png_path)
+                        if png_path.parent.resolve() == folder_key and png_path.suffix.lower() == ".png":
+                            intermediate_pngs.add(png_path)
 
                 crop_total = len(checked_frames)
                 crop_done = 0
@@ -7610,6 +7610,7 @@ AutoRAW Compressor — инструмент пакетной обработки 
                     if export_name in exported_outputs and output_path.is_file():
                         folder_droplet_exports.append((output_path, frame.frame))
                         folder_exported += 1
+                        exported += 1
                         continue
                     if png_path is None or not png_path.is_file():
                         done_units += 1
@@ -7623,6 +7624,9 @@ AutoRAW Compressor — инструмент пакетной обработки 
                             png_size_cache[png_path] = full_size
                     except Exception as exc:
                         warn(f"Не удалось открыть {png_path.name}:\n{exc}")
+                        if nef_path is not None:
+                            raw_outputs_state.pop(_nef_state_key(nef_path), None)
+                            persist_export_state()
                         done_units += 1
                         advance_folder(export_name)
                         continue
@@ -7632,9 +7636,8 @@ AutoRAW Compressor — инструмент пакетной обработки 
                         full_size,
                     )
                     stage_started = time.monotonic()
-                    output = _render_frame_from_path(frame, png_path, scaled_crop, CANVAS_SIZE)
-                    _save_export_jpeg(output, output_path)
-                    output.close()
+                    with _render_frame_from_path(frame, png_path, scaled_crop, CANVAS_SIZE) as output:
+                        _save_export_jpeg(output, output_path)
                     elapsed = time.monotonic() - stage_started
                     stage_timings["crop"] += elapsed
                     folder_stage_timings["crop"] += elapsed
@@ -7646,35 +7649,48 @@ AutoRAW Compressor — инструмент пакетной обработки 
                     done_units += 1
                     advance_folder(export_name)
 
-            if folder_exported:
-                exported_dirs.append(output_dir)
-            if not stop_now() and folder_droplet_exports:
+            if not stop_now() and use_droplets and folder_droplet_exports:
                 run_folder_droplets(
                     folder_droplet_exports,
                     folder.name,
-                    done_outputs=droplet_outputs,
-                    mark_done=lambda _name: persist_export_state(),
-                    on_unit_done=advance_folder,
-                )
-            if not stop_now() and new_export:
-                try:
-                    self._clear_folder_checkpoint_file(folder)
-                except OSError:
-                    pass
-            if not stop_now():
-                folder_summary = _format_stage_timings_short(folder_stage_timings)
-                self.worker_events.put(
-                    ("folder_export", token, folder_key, "done", 100, folder_summary or "Готово")
+                    folder_stage_timings,
+                    exported_outputs,
+                    droplet_outputs,
+                    persist_export_state,
+                    advance_folder,
                 )
             if stop_now():
-                break
-
-        if not stop_now() and new_export and intermediate_pngs and exported > 0:
+                return
+            if load_failed:
+                raise ValueError(f"Часть исходных снимков не открылась. Сохранено JPEG: {folder_exported}")
+            if folder_exported != len(checked_frames):
+                raise ValueError(f"Сохранено кадров: {folder_exported} из {len(checked_frames)}")
+            if use_droplets:
+                missing = [path.name for path, _ in folder_droplet_exports if path.name not in droplet_outputs]
+                if missing:
+                    raise ValueError("Постобработка не завершена: " + ", ".join(missing))
+            self._clear_folder_checkpoint_file(folder)
             for png_path in intermediate_pngs:
                 try:
                     png_path.unlink(missing_ok=True)
                 except OSError:
                     pass
+            exported_dirs.append(output_dir)
+            summary = _format_stage_timings_short(folder_stage_timings)
+            detail = "\n".join([summary or "Готово", *folder_warnings])
+            self.worker_events.put(("folder_export", token, folder_key, "done", 100, detail))
+
+        for folder in checked_folders:
+            if stop_now():
+                break
+            folder_warnings.clear()
+            try:
+                export_folder(folder)
+            except Exception as exc:
+                detail = "\n".join([str(exc), *folder_warnings])
+                reason = folder_warnings[0] if folder_warnings else str(exc)
+                folder_errors.append(f"{folder.name}: {reason}")
+                self.worker_events.put(("folder_export", token, folder, "failed", 0, detail))
 
         if label_products and outmax_catalog_data and exported_dirs:
             renamed_dirs: list[Path] = []
@@ -7695,6 +7711,7 @@ AutoRAW Compressor — инструмент пакетной обработки 
                 use_autoaction,
                 exported_dirs,
                 stage_timings,
+                folder_errors,
             )
         )
 
@@ -7707,6 +7724,7 @@ AutoRAW Compressor — инструмент пакетной обработки 
         for key, row in self._folder_row_widgets.items():
             if key not in export_keys:
                 continue
+            row.pop("export_detail", None)
             row["var"].set(0)
             row["status_var"].set("В очереди")
             row["bar"].configure(style="ExportQueue.Horizontal.TProgressbar")
@@ -7734,12 +7752,21 @@ AutoRAW Compressor — инструмент пакетной обработки 
             row["bar"].configure(style="ExportQueue.Horizontal.TProgressbar")
             row["status_lbl"].configure(fg=FIG_TEXT2)
         elif status == "active":
-            row["status_var"].set(f"{int(percent)}%")
+            row["status_var"].set(f"{min(100, int(percent))}%")
             row["bar"].configure(style="Horizontal.TProgressbar")
             row["status_lbl"].configure(fg=FIG_TEXT)
+        elif status == "skipped":
+            row["status_var"].set(text)
+            row["status_lbl"].configure(fg=FIG_TEXT2)
+        elif status == "failed":
+            row["export_detail"] = text
+            row["status_var"].set("Ошибка")
+            row["bar"].configure(style="ExportQueue.Horizontal.TProgressbar")
+            row["status_lbl"].configure(fg=FIG_TEXT)
         elif status == "done":
+            row["export_detail"] = text
             row["var"].set(100)
-            row["status_var"].set(text or "Готово")
+            row["status_var"].set("Готово")
             row["bar"].configure(style="ExportDone.Horizontal.TProgressbar")
             row["status_lbl"].configure(fg=FIG_SUCCESS)
 
@@ -7790,8 +7817,14 @@ AutoRAW Compressor — инструмент пакетной обработки 
                     percent=percent,
                     text=text,
                 )
+            elif kind == "export_error":
+                _, token, text = event
+                if token == self._export_token:
+                    self._set_export_controls(False)
+                    self.set_progress(0, "Ошибка экспорта")
+                    messagebox.showerror(APP_NAME, text)
             elif kind == "export_done":
-                _, token, exported, droplet_processed, active_elapsed, cancelled, use_autoaction, exported_dirs, stage_timings = event
+                _, token, exported, droplet_processed, active_elapsed, cancelled, use_autoaction, exported_dirs, stage_timings, folder_errors = event
                 if token != getattr(self, "_export_token", token):
                     continue
                 self._set_export_controls(False)
@@ -7800,6 +7833,15 @@ AutoRAW Compressor — инструмент пакетной обработки 
                     info = f"Экспорт отменён: {exported} файлов, рабочее время {active_elapsed:.1f} сек"
                     msg = f"Экспорт отменён.\nФайлов успело сохраниться: {exported}\nРабочее время: {active_elapsed:.1f} сек (без пауз)"
                     zona_title = "⏹ <b>Экспорт отменён</b>"
+                elif folder_errors:
+                    info = f"Экспорт завершён с ошибками · папок с ошибкой: {len(folder_errors)}"
+                    msg = f"{info}\n" + "\n".join(folder_errors[:5])
+                    if len(folder_errors) > 5:
+                        msg += "\nПодробности доступны в меню каждой папки."
+                    zona_title = "Экспорт завершён с ошибками"
+                elif not exported_dirs:
+                    info = msg = "Экспорт пропущен. Нет отмеченных кадров."
+                    zona_title = "Экспорт пропущен"
                 else:
                     info = f"Экспорт готов: {exported} файлов, рабочее время {active_elapsed:.1f} сек"
                     msg = f"Экспорт готов.\nФайлов: {exported}\nРабочее время: {active_elapsed:.1f} сек (без пауз)"
@@ -7812,7 +7854,9 @@ AutoRAW Compressor — инструмент пакетной обработки 
                     info += " · этапы замерены"
                 self.set_progress(100 if not cancelled else self.progress_var.get(), info)
                 self.render_thumbnails()
-                if cancelled:
+                if folder_errors and not cancelled:
+                    messagebox.showwarning(APP_NAME, msg)
+                elif cancelled or not exported_dirs:
                     messagebox.showinfo(APP_NAME, msg)
                 else:
                     self._show_export_success_toast(exported, active_elapsed, droplet_processed, stage_timings)
@@ -7826,11 +7870,12 @@ AutoRAW Compressor — инструмент пакетной обработки 
                     zona_text += f"\nДроплет: {droplet_processed}"
                 if stage_lines:
                     zona_text += "\n" + "\n".join(stage_lines)
-                if use_autoaction and exported_dirs and not cancelled:
+                if use_autoaction and exported_dirs and not cancelled and not folder_errors:
                     zona_text += f"\nАвтоЭкшен: {len(exported_dirs)} папок"
                 self._send_zona(zona_text)
-                for folder in self.folder_states:
-                    self._refresh_folder_checkpoint_badge(folder)
+                if cancelled:
+                    for folder in self.folder_states:
+                        self._refresh_folder_checkpoint_badge(folder)
             elif kind == "warning":
                 _, token, text = event
                 if token == self.load_token:

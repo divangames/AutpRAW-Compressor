@@ -42,7 +42,11 @@ echo   4 - Clean build artifacts
 
 echo   5 - Run GUI from dist
 
-echo   6 - Help
+echo   6 - Set project version
+
+echo   7 - Commit all changes and push to GitHub
+
+echo   8 - Help
 
 echo   0 - Exit
 
@@ -50,7 +54,7 @@ echo.
 
 set "CHOICE="
 
-set /p CHOICE=Select [0-6]: 
+set /p CHOICE=Select [0-8]:
 
 
 
@@ -66,7 +70,11 @@ if "%CHOICE%"=="4" call :do_clean & goto menu
 
 if "%CHOICE%"=="5" call :do_run & goto menu
 
-if "%CHOICE%"=="6" call :do_help & goto menu
+if "%CHOICE%"=="6" call :do_version & goto menu
+
+if "%CHOICE%"=="7" call :do_git_push & goto menu
+
+if "%CHOICE%"=="8" call :do_help & goto menu
 
 echo Invalid choice.
 
@@ -76,23 +84,77 @@ goto menu
 
 :cli
 
-if /I "%~1"=="build" call :do_build & exit /b %errorlevel%
+if /I "%~1"=="build" goto cli_build
 
-if /I "%~1"=="msix" call :do_msix & exit /b %errorlevel%
+if /I "%~1"=="msix" goto cli_msix
 
-if /I "%~1"=="msi" call :do_msi & exit /b %errorlevel%
+if /I "%~1"=="msi" goto cli_msi
 
-if /I "%~1"=="clean" call :do_clean & exit /b %errorlevel%
+if /I "%~1"=="clean" goto cli_clean
 
-if /I "%~1"=="run" call :do_run & exit /b %errorlevel%
+if /I "%~1"=="run" goto cli_run
 
-if /I "%~1"=="help" call :do_help & exit /b 0
+if /I "%~1"=="version" goto cli_version
+
+if /I "%~1"=="push" goto cli_push
+
+if /I "%~1"=="help" goto cli_help
 
 echo Unknown option: %~1
 
 call :do_help
 
 exit /b 1
+
+
+
+:cli_build
+
+call :do_build
+
+exit /b %errorlevel%
+
+:cli_msix
+
+call :do_msix
+
+exit /b %errorlevel%
+
+:cli_msi
+
+call :do_msi
+
+exit /b %errorlevel%
+
+:cli_clean
+
+call :do_clean
+
+exit /b %errorlevel%
+
+:cli_run
+
+call :do_run
+
+exit /b %errorlevel%
+
+:cli_version
+
+call :do_version "%~2"
+
+exit /b %errorlevel%
+
+:cli_push
+
+call :do_git_push "%~2"
+
+exit /b %errorlevel%
+
+:cli_help
+
+call :do_help
+
+exit /b 0
 
 
 
@@ -222,11 +284,155 @@ exit /b 0
 
 
 
+:do_version
+
+echo.
+
+set "NEW_VERSION=%~1"
+
+if not defined NEW_VERSION set /p NEW_VERSION=Enter version [X.Y.Z.W.Codename]:
+
+if not defined NEW_VERSION (
+
+    echo Version update cancelled.
+
+    exit /b 0
+
+)
+
+%PYTHON_EXE% build\set_version.py "%NEW_VERSION%"
+
+if errorlevel 1 (
+
+    echo Version update failed.
+
+    exit /b 1
+
+)
+
+call "%~dp0_common.bat"
+
+exit /b 0
+
+
+
+:do_git_push
+
+echo.
+
+where git >nul 2>&1
+
+if errorlevel 1 (
+
+    echo Git is not installed or is not available in PATH.
+
+    exit /b 1
+
+)
+
+if not exist ".git" (
+
+    echo Not a git repository: %CD%
+
+    exit /b 1
+
+)
+
+git -c "safe.directory=%CD%" remote get-url github >nul 2>&1
+
+if errorlevel 1 (
+
+    echo GitHub remote "github" is not configured. Nothing was committed.
+
+    exit /b 1
+
+)
+
+echo Changes to commit:
+
+git -c "safe.directory=%CD%" status --short
+
+set "HAS_CHANGES="
+
+for /f "delims=" %%C in ('git -c "safe.directory=%CD%" status --porcelain') do set "HAS_CHANGES=1"
+
+if not defined HAS_CHANGES (
+
+    echo Nothing to commit.
+
+    exit /b 0
+
+)
+
+set "COMMIT_MESSAGE=%~1"
+
+if not defined COMMIT_MESSAGE set /p COMMIT_MESSAGE=Commit message:
+
+if not defined COMMIT_MESSAGE (
+
+    echo Commit cancelled: empty message.
+
+    exit /b 0
+
+)
+
+set "CONFIRM_PUSH="
+
+set /p CONFIRM_PUSH=Commit ALL changes shown above and push to GitHub? [y/N]:
+
+if /I not "%CONFIRM_PUSH%"=="Y" (
+
+    echo Commit cancelled.
+
+    exit /b 0
+
+)
+
+git -c "safe.directory=%CD%" add -A
+
+if errorlevel 1 (
+
+    echo Failed to stage changes.
+
+    exit /b 1
+
+)
+
+git -c "safe.directory=%CD%" commit -m "%COMMIT_MESSAGE%"
+
+if errorlevel 1 (
+
+    echo Commit failed. Nothing was pushed.
+
+    exit /b 1
+
+)
+
+echo.
+
+echo Pushing current branch to GitHub...
+
+git -c "safe.directory=%CD%" push -u github HEAD
+
+if errorlevel 1 (
+
+    echo Push failed. The commit remains available locally.
+
+    exit /b 1
+
+)
+
+echo Commit and GitHub push completed.
+
+exit /b 0
+
+
+
 :do_help
 
 echo.
 
-echo Usage: build.bat [build^|msix^|msi^|clean^|run^|help]
+echo Usage: build.bat [build^|msix^|msi^|clean^|run^|version [X.Y.Z.W.Codename]^|push ["message"]^|help]
 
 echo.
 
@@ -239,6 +445,10 @@ echo   msi    - build MSI installer into dist\
 echo   clean  - remove dist and build cache
 
 echo   run    - start GUI from dist
+
+echo   version - set VERSION, Python constants, README and EXE metadata
+
+echo   push    - commit all current changes and push the current branch to GitHub
 
 echo.
 
