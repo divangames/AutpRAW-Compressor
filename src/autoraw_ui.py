@@ -1,6 +1,7 @@
 """Palettes and Tk controls for the AutoRAW workspace."""
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 from tkinter import ttk
 
@@ -45,6 +46,36 @@ PALETTES = {
         SUCCESS="#74d2a6", WARNING="#f2c176", ERROR="#ff9d90",
     ),
 }
+
+
+def work_area(widget: tk.Widget) -> tuple[int, int, int, int]:
+    """Bounds of the monitor containing the widget, excluding the taskbar."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        monitor_from_window = ctypes.windll.user32.MonitorFromWindow
+        monitor_from_window.argtypes = (wintypes.HWND, wintypes.DWORD)
+        monitor_from_window.restype = wintypes.HMONITOR
+        monitor = monitor_from_window(widget.winfo_id(), 2)  # MONITOR_DEFAULTTONEAREST
+        bounds = MonitorInfo(cbSize=ctypes.sizeof(MonitorInfo))
+        get_monitor_info = ctypes.windll.user32.GetMonitorInfoW
+        get_monitor_info.argtypes = (wintypes.HMONITOR, ctypes.POINTER(MonitorInfo))
+        get_monitor_info.restype = wintypes.BOOL
+        if monitor and get_monitor_info(monitor, ctypes.byref(bounds)):
+            rect = bounds.rcWork
+            return rect.left, rect.top, rect.right, rect.bottom
+
+    left, top = widget.winfo_vrootx(), widget.winfo_vrooty()
+    return left, top, left + widget.winfo_vrootwidth(), top + widget.winfo_vrootheight()
 
 
 def _rounded_tile(fill: str, outline: str, width: int) -> Image.Image:

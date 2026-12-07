@@ -1,6 +1,6 @@
 # AutoRAW Compressor
 
-**Версия: 0.0.2.19.Alpha**
+**Версия: 0.0.2.20.Alpha**
 
 <img width="1444" height="934" alt="image" src="https://github.com/user-attachments/assets/d46c6146-f43f-45e6-a735-7561586fade1" />
 
@@ -251,7 +251,7 @@ sync_gitverse.bat
 | `W` | `VERSION_PATCH` | Мелкие исправления и мелкие нововведения |
 | Codename | `VERSION_CODENAME` | Название сборки (`Alpha`, `Beta`, …) |
 
-Строка версии: `X.Y.Z.W.Codename` (сейчас **0.0.2.19.Alpha**).
+Строка версии: `X.Y.Z.W.Codename` (сейчас **0.0.2.20.Alpha**).
 
 Отображается в заголовке GUI, `--version` CLI, меню `build.bat` и `dist/README.txt` после сборки.
 

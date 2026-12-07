@@ -45,7 +45,7 @@ except Exception:
 from PIL import Image, ImageCms, ImageEnhance, ImageOps, ImageTk
 
 from app_paths import ensure_ui_config, resource_path, ui_config_path
-from autoraw_ui import PALETTES, line_icon, style_buttons
+from autoraw_ui import PALETTES, line_icon, style_buttons, work_area
 from outmax_catalog import (
     DEFAULT_PARSER_URLS,
     OutmaxCatalog,
@@ -1513,6 +1513,7 @@ class AutoRawGui(tk.Tk):
         self._last_drop_key: tuple[str, ...] = ()
         self._last_drop_time = 0.0
         self._menu_popups: list[tk.Toplevel] = []
+        self._menu_anchor: tk.Widget | None = None
         self._button_tiles: dict[tuple[str, str], ImageTk.PhotoImage] = {}
         self.thumb_btns: list[tk.Label] = []
         self.thumb_cards: list[tk.Frame] = []
@@ -2055,13 +2056,15 @@ class AutoRawGui(tk.Tk):
 
     def _close_custom_menus(self, from_level: int = 0) -> None:
         """Close custom dropdown popups from the requested nesting level."""
-        popups = getattr(self, "_menu_popups", [])
-        for popup in popups[from_level:]:
+        closing = self._menu_popups[from_level:]
+        self._menu_popups = self._menu_popups[:from_level]
+        if from_level == 0:
+            self._menu_anchor = None
+        for popup in reversed(closing):
             try:
                 popup.destroy()
             except tk.TclError:
                 pass
-        self._menu_popups = popups[:from_level]
 
     def _widget_inside_menu_popup(self, widget: tk.Widget) -> bool:
         while widget is not None:
@@ -2082,26 +2085,33 @@ class AutoRawGui(tk.Tk):
             if self._menu_popups and not self._widget_inside_menu_popup(event.widget):
                 self._close_custom_menus()
 
+        def _on_window_configure(event: tk.Event) -> None:
+            if event.widget is self and self._menu_popups:
+                self._close_custom_menus()
+
         self.bind_all("<Button-1>", _on_global_click, add="+")
+        self.bind("<Configure>", _on_window_configure, add="+")
 
     def _show_custom_menu(
         self,
         anchor: tk.Widget,
         items: list[dict[str, object]],
         *,
-        x: int | None = None,
-        y: int | None = None,
         level: int = 0,
     ) -> tk.Toplevel:
         """Open a themed menu at its trigger."""
         self._close_custom_menus(level)
         if level == 0:
             self._ensure_global_click_handler()
+            self._menu_anchor = anchor
 
         popup = tk.Toplevel(self)
+        # On Windows, mapping an override-redirect window before applying its
+        # geometry can pin the native window at the default screen origin.
+        popup.withdraw()
         popup.overrideredirect(True)
         popup.configure(bg=FIG_BORDER)
-        popup.transient(self)
+        popup.transient(anchor.winfo_toplevel())
 
         body = tk.Frame(popup, bg=FIG_PANEL, bd=0, highlightthickness=0)
         body.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
@@ -2164,6 +2174,12 @@ class AutoRawGui(tk.Tk):
                 anchor.focus_set()
             return "break"
 
+        def dismiss_if_unfocused() -> None:
+            if self._menu_popups:
+                focused = self.focus_displayof()
+                if focused is None or focused.winfo_toplevel() not in self._menu_popups:
+                    self._close_custom_menus()
+
         for item in items:
             if item.get("separator"):
                 tk.Frame(body, bg=FIG_BORDER, height=1, bd=0).pack(
@@ -2200,25 +2216,22 @@ class AutoRawGui(tk.Tk):
                 widget.bind("<Button-1>", lambda _e, i=index: activate(i))
 
         popup.update_idletasks()
-        if x is None:
-            x = anchor.winfo_rootx() + (anchor.winfo_width() if level else 0)
-            if level and x + popup.winfo_reqwidth() > self.winfo_screenwidth():
-                x = anchor.winfo_rootx() - popup.winfo_reqwidth()
-        if y is None:
-            y = anchor.winfo_rooty() + (0 if level else anchor.winfo_height())
-        x = max(0, min(x, self.winfo_screenwidth() - popup.winfo_reqwidth()))
-        y = max(0, min(y, self.winfo_screenheight() - popup.winfo_reqheight()))
-        popup.geometry(f"+{x}+{y}")
-        popup.lift(self)
-        try:
-            popup.attributes("-topmost", True)
-            popup.after(120, lambda: popup.attributes("-topmost", False))
-        except tk.TclError:
-            pass
-        try:
-            popup.focus_force()
-        except tk.TclError:
-            pass
+        width, height = popup.winfo_reqwidth(), popup.winfo_reqheight()
+        left, top, right, bottom = work_area(anchor)
+        anchor_x, anchor_y = anchor.winfo_rootx(), anchor.winfo_rooty()
+        if level:
+            x = anchor_x + anchor.winfo_width() - 2
+            if x + width > right:
+                x = anchor_x - width + 2
+            y = anchor_y - 5
+        else:
+            x = anchor_x
+            y = anchor_y + anchor.winfo_height()
+            if y + height > bottom and anchor_y - height >= top:
+                y = anchor_y - height
+        x = max(left, min(x, right - width))
+        y = max(top, min(y, bottom - height))
+        popup.geometry(f"{width}x{height}+{x}+{y}")
         popup.bind("<Escape>", back)
         popup.bind("<Left>", back)
         popup.bind("<Up>", lambda _e: move(-1))
@@ -2226,14 +2239,25 @@ class AutoRawGui(tk.Tk):
         popup.bind("<Right>", lambda _e: open_submenu(active_index) if active_index >= 0 else None)
         popup.bind("<Return>", lambda _e: activate(active_index) if active_index >= 0 else move(1))
         popup.bind("<space>", lambda _e: activate(active_index) if active_index >= 0 else move(1))
+        popup.bind("<FocusOut>", lambda _e: self.after_idle(dismiss_if_unfocused))
 
         self._menu_popups.append(popup)
+        popup.deiconify()
+        popup.lift()
+        popup.focus_force()
         return popup
 
     def _make_menubar_item(self, parent: tk.Widget, text: str, items: list[dict[str, object]]) -> ttk.Button:
         item = ttk.Button(parent, text=text, style="Menu.TButton", cursor="hand2")
         item._autoraw_menubar_item = True  # type: ignore[attr-defined]
-        item.configure(command=lambda: self._show_custom_menu(item, items))
+        def toggle_menu() -> None:
+            if self._menu_anchor is item:
+                self._close_custom_menus()
+                item.focus_set()
+            else:
+                self._show_custom_menu(item, items)
+
+        item.configure(command=toggle_menu)
         item.bind("<Return>", lambda _e: item.invoke())
         item.pack(side=tk.LEFT, padx=(0, 3))
         return item
