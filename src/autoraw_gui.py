@@ -45,6 +45,7 @@ except Exception:
 from PIL import Image, ImageCms, ImageEnhance, ImageOps, ImageTk
 
 from app_paths import ensure_ui_config, resource_path, ui_config_path
+from autoraw_ui import PALETTES, line_icon, style_buttons
 from outmax_catalog import (
     DEFAULT_PARSER_URLS,
     OutmaxCatalog,
@@ -111,50 +112,8 @@ try:
 except AttributeError:
     _RESAMPLE = Image.LANCZOS
 
-# ── Palettes (Light / Dark) ──────────────────────────────────────
-_PALETTES: dict[str, dict[str, str]] = {
-    "dark": dict(
-        BG="#141414", PANEL="#1e1e1e", PANEL_L="#2a2a2a",
-        SURFACE="#232323", BORDER="#363636",
-        TEXT="#e0e0e0", TEXT2="#7a7a7a",
-        ACCENT="#4d9cf5", ACCENT_H="#70b5ff",
-        SEL="#1a3d6b", INPUT="#111111", BTN="#2e2e2e",
-        SL_TRACK="#0a0a0a", SL_ACTIVE="#4d9cf5",
-        SL_THUMB="#9ca8b4", SL_THUMB_BD="#606878",
-        PREVIEW_BG="#080808",
-    ),
-    "light": dict(
-        BG="#f0f0f0", PANEL="#e2e2e2", PANEL_L="#d0d0d0",
-        SURFACE="#e8e8e8", BORDER="#c0c0c0",
-        TEXT="#1a1a1a", TEXT2="#565656",
-        ACCENT="#0078d4", ACCENT_H="#0063b1",
-        SEL="#cce4ff", INPUT="#fafafa", BTN="#d4d4d4",
-        SL_TRACK="#b8b8b8", SL_ACTIVE="#0078d4",
-        SL_THUMB="#484848", SL_THUMB_BD="#808080",
-        PREVIEW_BG="#1a1a1a",
-    ),
-}
-
-# Mutable globals – updated by _apply_palette()
-FIG_BG      = "#1c1c1c"
-FIG_PANEL   = "#252525"
-FIG_PANEL_L = "#303030"
-FIG_SURFACE = "#2b2b2b"
-FIG_BORDER  = "#3d3d3d"
-FIG_TEXT    = "#d4d4d4"
-FIG_TEXT2   = "#888888"
-FIG_ACCENT  = "#4b9ef0"
-FIG_ACCENT_H= "#6cb3ff"
-FIG_SEL     = "#1f4275"
-FIG_INPUT   = "#1a1a1a"
-FIG_BTN     = "#3c3c3c"
-FIG_SUCCESS = "#3dba6c"
-SL_TRACK    = "#111111"
-SL_ACTIVE   = "#4b9ef0"
-SL_THUMB    = "#a0a8b0"
-SL_THUMB_BD = "#6a7280"
-_PREVIEW_BG = "#0b0c0f"
-_DARK_MODE  = True
+# Palette values for the active workspace and dialogs.
+UI: dict[str, str]
 
 
 def _detect_system_dark() -> bool:
@@ -177,8 +136,8 @@ def _apply_palette(mode: str) -> None:
     global FIG_BG, FIG_PANEL, FIG_PANEL_L, FIG_SURFACE, FIG_BORDER
     global FIG_TEXT, FIG_TEXT2, FIG_ACCENT, FIG_ACCENT_H, FIG_SEL
     global FIG_INPUT, FIG_BTN, SL_TRACK, SL_ACTIVE, SL_THUMB, SL_THUMB_BD
-    global _PREVIEW_BG, _DARK_MODE
-    p = _PALETTES[mode]
+    global _PREVIEW_BG, FIG_SUCCESS, UI
+    p = UI = PALETTES[mode]
     FIG_BG      = p["BG"];      FIG_PANEL   = p["PANEL"]; FIG_PANEL_L = p["PANEL_L"]
     FIG_SURFACE = p["SURFACE"]; FIG_BORDER  = p["BORDER"]
     FIG_TEXT    = p["TEXT"];    FIG_TEXT2   = p["TEXT2"]
@@ -186,8 +145,8 @@ def _apply_palette(mode: str) -> None:
     FIG_SEL     = p["SEL"];     FIG_INPUT   = p["INPUT"]; FIG_BTN = p["BTN"]
     SL_TRACK    = p["SL_TRACK"]; SL_ACTIVE  = p["SL_ACTIVE"]
     SL_THUMB    = p["SL_THUMB"]; SL_THUMB_BD= p["SL_THUMB_BD"]
+    FIG_SUCCESS = p["SUCCESS"]
     _PREVIEW_BG = p["PREVIEW_BG"]
-    _DARK_MODE  = (mode == "dark")
 
 
 class JobControl:
@@ -254,7 +213,7 @@ def _save_config(data: dict) -> None:
 
 def _load_theme_choice() -> str:
     v = _load_config().get("theme", "system")
-    return v if v in ("dark", "light", "system") else "system"
+    return v if v in (*PALETTES, "system") else "system"
 
 
 def _save_theme_choice(choice: str) -> None:
@@ -1527,7 +1486,7 @@ class AutoRawGui(tk.Tk):
         super().__init__()
         self.title(APP_TITLE)
         self.geometry("1440x900")
-        self.minsize(1260, 780)
+        self.minsize(1060, 690)
 
         self.root_folder: Path | None = None
         self.folder_states: dict[Path, FolderState] = {}
@@ -1535,6 +1494,7 @@ class AutoRawGui(tk.Tk):
         self.selected_index = 0
         self.preview_photo: ImageTk.PhotoImage | None = None
         self.preview_workspace_scale = 1.0
+        self._preview_resize_job: str | None = None
         self.thumb_photos: list[ImageTk.PhotoImage] = []
         # (px, py, base_offset_x, base_offset_y, base_rotation)
         self.drag_start: tuple[int, int, float, float, float] | None = None
@@ -1548,13 +1508,15 @@ class AutoRawGui(tk.Tk):
         self._folder_row_widgets: dict[Path, dict] = {}
         self.drop_window: tk.Toplevel | None = None
         self._drop_queue: queue.Queue[list] = queue.Queue()
+        self._root_drop_hooked = False
         self._drop_close_win: tk.Toplevel | None = None
         self._last_drop_key: tuple[str, ...] = ()
         self._last_drop_time = 0.0
         self._menu_popups: list[tk.Toplevel] = []
+        self._button_tiles: dict[tuple[str, str], ImageTk.PhotoImage] = {}
         self.thumb_btns: list[tk.Label] = []
         self.thumb_cards: list[tk.Frame] = []
-        self.thumb_badges: list[tk.Label] = []
+        self.thumb_badges: list[ttk.Button] = []
         self._thumb_drag: dict[str, int | bool] | None = None
         self._thumb_drop_index: int | None = None
         self._thumb_reorder_busy = False
@@ -1580,16 +1542,16 @@ class AutoRawGui(tk.Tk):
         self._load_mode_choice: str = _load_load_mode_choice()
         self.use_droplet_var = tk.BooleanVar(value=True)
         self.use_autoaction_var = tk.BooleanVar(value=False)
-        dark = self._resolve_dark(self._theme_choice)
-        _apply_palette("dark" if dark else "light")
+        _apply_palette(self._resolve_theme(self._theme_choice))
         self._init_colorcor_vars()
 
         self._etalon_path: str | None = _load_config().get("etalon")
         self._menubar_frame: tk.Frame | None = None
         self._toolbar_bar: tk.Frame | None = None
 
-        self._folder_scroll_pixels = 0.0
-        self._folder_scroll_timer = None
+        self._scroll_canvas: tk.Canvas | None = None
+        self._scroll_pixels = 0.0
+        self._scroll_timer: str | None = None
         self.bind("<MouseWheel>", self._on_folder_list_wheel, add="+")
         self._build_ui()
         ensure_ui_config()
@@ -1607,66 +1569,92 @@ class AutoRawGui(tk.Tk):
         if initial_folder:
             self.add_folders([initial_folder])
 
-    def _resolve_dark(self, choice: str) -> bool:
-        """Return True (dark mode) for the given theme choice string."""
-        if choice == "dark":
-            return True
-        if choice == "light":
-            return False
-        return _detect_system_dark()
+    @staticmethod
+    def _resolve_theme(choice: str) -> str:
+        if choice == "system":
+            return "dark" if _detect_system_dark() else "light"
+        return choice
 
     def _change_theme(self, choice: str) -> None:
-        """Switch theme, persist to config, and rebuild the entire UI."""
-        # Save current edits into FrameState before destroying widgets
-        if hasattr(self, "offset_x"):
-            self._save_controls_to_current()
-
+        """Switch the palette while keeping the open workspace and its status."""
         self._theme_choice = choice
         _save_theme_choice(choice)
-        _apply_palette("dark" if self._resolve_dark(choice) else "light")
+        mode = self._resolve_theme(choice)
+        if UI is PALETTES[mode]:
+            self._refresh_menubar()
+            return
 
-        # Snapshot mutable state (folder images are preserved inside FolderState)
-        saved_root     = self.root_folder
-        saved_states   = self.folder_states
-        saved_folder   = self.selected_folder
-        saved_idx      = self.selected_index
-        saved_loading  = self.loading_frames
-        saved_token    = self.load_token
-        colorcor_win   = getattr(self, "_colorcor_win", None)
-        if colorcor_win is not None and colorcor_win.winfo_exists():
-            colorcor_win.destroy()
+        self._save_controls_to_current()
+        previous_colors = UI
+        preview_x, preview_y = self.preview.xview()[0], self.preview.yview()[0]
+        folders_y = self._folder_list_canvas.yview()[0]
+        thumbs_y = self.thumb_canvas.yview()[0]
+        displayed_etalon = self._displayed_etalon_path
+        empty_title = (self.preview.itemcget("empty-title", "text")
+                       if self.preview.find_withtag("empty-title") else "")
+        colorcor_geometry = (
+            self._colorcor_win.geometry()
+            if self._colorcor_win is not None and self._colorcor_win.winfo_exists() else None
+        )
+        export_rows = {
+            path: (row["var"].get(), row["status_var"].get(), row["bar"].cget("style"),
+                   row["status_lbl"].cget("fg"), row.get("export_detail"))
+            for path, row in self._folder_row_widgets.items() if row["bar"].winfo_manager()
+        }
+
+        self._close_custom_menus()
+        self._close_banner_toast()
+        if self._scroll_timer is not None:
+            self.after_cancel(self._scroll_timer)
+            self._scroll_timer = None
+        self._scroll_canvas = None
+        self._scroll_pixels = 0.0
+        if self._preview_resize_job is not None:
+            self.after_cancel(self._preview_resize_job)
+            self._preview_resize_job = None
         self._colorcor_win = None
-
-        # Destroy all widgets and rebuild with updated FIG_* globals
         self._menubar_frame = None
-        for w in self.winfo_children():
-            w.destroy()
+        for widget in self.winfo_children():
+            widget.destroy()
 
+        _apply_palette(mode)
         self._build_ui()
-        self._set_window_icon()
         self._schedule_dark_titlebar()
         self.after(50, self._enable_drop_target)
+        if self.current_frames():
+            self.render_thumbnails()
+            self.select_frame(self.selected_index, save_previous=False)
+        elif empty_title:
+            self._show_preview_empty(
+                empty_title,
+                "Перетащите её в окно или воспользуйтесь кнопкой вверху" if not self.root_folder else "",
+            )
+        if displayed_etalon:
+            self._display_etalon(displayed_etalon)
+        if self._thumb_reorder_busy:
+            self.progress_bar.configure(mode="indeterminate")
+            self.progress_bar.start(12)
 
-        # Restore state
-        self.root_folder    = saved_root
-        self.folder_states  = saved_states
-        self.selected_folder = saved_folder
-        self.selected_index  = saved_idx
-        self.loading_frames  = saved_loading
-        self.load_token      = saved_token
+        for path, (percent, status, style, text_color, detail) in export_rows.items():
+            row = self._folder_row_widgets.get(path)
+            if row:
+                row["var"].set(percent)
+                row["status_var"].set(status)
+                row["bar"].configure(style=style)
+                color_key = next((key for key, value in previous_colors.items() if value == text_color), "TEXT2")
+                row["status_lbl"].configure(fg=UI[color_key])
+                row["bar"].pack(fill=tk.X)
+                if detail is not None:
+                    row["export_detail"] = detail
 
-        if saved_root:
-            self.drop_var.set(str(saved_root))
-            if self.folder_states:
-                self.render_folder_tree()
-                if saved_folder and saved_folder in self.folder_states:
-                    self._set_folder_row_selected(saved_folder)
-                    fs = self.folder_states[saved_folder]
-                    if fs.frames is not None:
-                        self.render_thumbnails()
-                        n = len(fs.frames)
-                        idx = max(0, min(saved_idx, n - 1)) if n else 0
-                        self.select_frame(idx, save_previous=False)
+        self.update_idletasks()
+        self.preview.xview_moveto(preview_x)
+        self.preview.yview_moveto(preview_y)
+        self.thumb_canvas.yview_moveto(thumbs_y)
+        self._folder_list_canvas.yview_moveto(folders_y)
+        if colorcor_geometry:
+            self.show_colorcor_window()
+            self._colorcor_win.geometry(colorcor_geometry)
 
     def _change_export_mode(self, mode: str) -> None:
         if mode == self._export_mode_choice:
@@ -1725,7 +1713,7 @@ class AutoRawGui(tk.Tk):
     def _setup_theme(self) -> None:
         self.configure(bg=FIG_BG)
 
-        # Kill ALL native tk highlight/border artifacts globally
+        # Defaults for plain Tk controls and selection surfaces.
         self.option_add("*highlightThickness",   0)
         self.option_add("*highlightBackground",  FIG_BG)
         self.option_add("*highlightColor",       FIG_ACCENT)
@@ -1734,16 +1722,16 @@ class AutoRawGui(tk.Tk):
         self.option_add("*Background",           FIG_PANEL)
         self.option_add("*Foreground",           FIG_TEXT)
         self.option_add("*selectBackground",     FIG_SEL)
-        self.option_add("*selectForeground",     "#ffffff")
+        self.option_add("*selectForeground",     FIG_TEXT)
         self.option_add("*insertBackground",     FIG_TEXT)
         self.option_add("*activeBackground",     FIG_PANEL_L)
-        self.option_add("*activeForeground",     "#ffffff")
+        self.option_add("*activeForeground",     FIG_TEXT)
 
-        # ── Force dark theme on ALL tk.Menu instances ─────────────
+        # Menus and combobox lists use themed selection colors.
         self.option_add("*Menu.background",          FIG_PANEL,  "widgetDefault")
         self.option_add("*Menu.foreground",          FIG_TEXT,   "widgetDefault")
         self.option_add("*Menu.activeBackground",    FIG_PANEL_L, "widgetDefault")
-        self.option_add("*Menu.activeForeground",    "#ffffff",  "widgetDefault")
+        self.option_add("*Menu.activeForeground",    FIG_TEXT,  "widgetDefault")
         self.option_add("*Menu.disabledForeground",  FIG_TEXT2,  "widgetDefault")
         self.option_add("*Menu.selectColor",         FIG_ACCENT, "widgetDefault")
         self.option_add("*Menu.relief",              "flat",     "widgetDefault")
@@ -1756,14 +1744,14 @@ class AutoRawGui(tk.Tk):
         self.option_add("*Listbox.background",          FIG_PANEL,   "widgetDefault")
         self.option_add("*Listbox.foreground",          FIG_TEXT,    "widgetDefault")
         self.option_add("*Listbox.selectBackground",    FIG_PANEL_L, "widgetDefault")
-        self.option_add("*Listbox.selectForeground",    "#ffffff",   "widgetDefault")
+        self.option_add("*Listbox.selectForeground",    FIG_TEXT,   "widgetDefault")
         self.option_add("*Listbox.highlightThickness",  0,           "widgetDefault")
         self.option_add("*Listbox.borderWidth",         1,           "widgetDefault")
         self.option_add("*Listbox.relief",              "flat",      "widgetDefault")
         self.option_add("*TCombobox*Listbox.background",       FIG_PANEL,   "widgetDefault")
         self.option_add("*TCombobox*Listbox.foreground",       FIG_TEXT,    "widgetDefault")
         self.option_add("*TCombobox*Listbox.selectBackground", FIG_PANEL_L, "widgetDefault")
-        self.option_add("*TCombobox*Listbox.selectForeground", "#ffffff",   "widgetDefault")
+        self.option_add("*TCombobox*Listbox.selectForeground", FIG_TEXT,   "widgetDefault")
 
         st = ttk.Style(self)
         st.theme_use("clam")
@@ -1789,58 +1777,16 @@ class AutoRawGui(tk.Tk):
         st.configure("TLabel",  background=FIG_PANEL, foreground=FIG_TEXT,
                      borderwidth=0)
 
-        # ── Buttons ────────────────────────────────────────────────
-        st.configure("TButton",
-            background=FIG_BTN,
-            foreground=FIG_TEXT,
-            padding=(10, 5),
-            relief="flat",
-            borderwidth=0,
-            focuscolor="",
-            lightcolor=FIG_BTN,
-            darkcolor=FIG_BTN,
-        )
-        st.map("TButton",
-            background=[("active", FIG_PANEL_L), ("pressed", "#222222")],
-            foreground=[("active", "#ffffff"),   ("pressed", "#ffffff")],
-            lightcolor=[("active", FIG_PANEL_L)],
-            darkcolor= [("active", FIG_PANEL_L)],
-        )
-        st.configure("Accent.TButton",
-            background=FIG_ACCENT,
-            foreground="#ffffff",
-            padding=(12, 5),
-            relief="flat",
-            borderwidth=0,
-            focuscolor="",
-            lightcolor=FIG_ACCENT,
-            darkcolor=FIG_ACCENT,
-        )
-        st.map("Accent.TButton",
-            background=[("active", FIG_ACCENT_H), ("pressed", "#2a6dbf")],
-            lightcolor=[("active", FIG_ACCENT_H)],
-            darkcolor= [("active", FIG_ACCENT_H)],
-        )
-        st.configure("Ghost.TButton",
-            background=FIG_PANEL,
-            foreground=FIG_TEXT2,
-            padding=(10, 5),
-            relief="flat",
-            borderwidth=1,
-            focuscolor="",
-            lightcolor=FIG_BORDER,
-            darkcolor=FIG_BORDER,
-        )
-        st.map("Ghost.TButton",
-            background=[("active", FIG_PANEL_L), ("pressed", FIG_PANEL_L)],
-            foreground=[("active", FIG_TEXT), ("pressed", FIG_TEXT)],
-            lightcolor=[("active", FIG_BORDER)],
-            darkcolor=[("active", FIG_BORDER)],
-        )
+        style_buttons(self, st, UI, self._button_tiles)
+        self._ui_icons = {
+            name: line_icon(self, name, FIG_TEXT)
+            for name in ("folder", "close")
+        }
+        self._ui_icons["frame"] = line_icon(self, "frame", FIG_ACCENT, size=34)
 
         # ── Treeview — Win11 Explorer dark style ───────────────────
         _TV_BG = FIG_BG          # dark background like Win11 explorer
-        _TV_SEL = FIG_ACCENT     # accent-blue row selection
+        _TV_SEL = FIG_SEL
         st.configure("Treeview",
             background=_TV_BG,
             foreground=FIG_TEXT,
@@ -1870,7 +1816,7 @@ class AutoRawGui(tk.Tk):
                 ("active",              FIG_PANEL_L),
             ],
             foreground=[
-                ("selected", "#ffffff"),
+                ("selected", FIG_TEXT),
             ],
             lightcolor=[("selected", _TV_SEL)],
             darkcolor= [("selected", _TV_SEL)],
@@ -1923,6 +1869,9 @@ class AutoRawGui(tk.Tk):
             fieldbackground=FIG_INPUT,
             foreground=FIG_TEXT,
             insertcolor=FIG_TEXT,
+            selectbackground=FIG_SEL,
+            selectforeground=FIG_TEXT,
+            padding=(8, 4),
             borderwidth=1,
             relief="flat",
             bordercolor=FIG_BORDER,
@@ -1930,9 +1879,10 @@ class AutoRawGui(tk.Tk):
             darkcolor=FIG_INPUT,
         )
         st.map("TEntry",
-            fieldbackground=[("focus", FIG_PANEL_L)],
+            fieldbackground=[("focus", FIG_INPUT)],
             bordercolor=[("focus", FIG_ACCENT)],
             lightcolor=[("focus", FIG_ACCENT)],
+            darkcolor=[("focus", FIG_ACCENT)],
         )
 
         # ── Spinbox ────────────────────────────────────────────────
@@ -1996,110 +1946,24 @@ class AutoRawGui(tk.Tk):
             indicatorcolor=[("selected", FIG_ACCENT)],
         )
 
-        # ── Scrollbar — Win11 Explorer style ──────────────────────
-        # Slim (idle): 4 px, no arrows, semi-transparent thumb
-        # Wide (hover): 12 px, arrows appear, thumb becomes solid
-        _SB_SLIM_W  = 4
-        _SB_WIDE_W  = 12
-        _SB_THUMB   = "#505050"   # idle thumb
-        _SB_THUMB_H = "#787878"   # hover/active thumb
-        _SB_TROUGH  = FIG_BG      # slim trough — blends into bg
-        _SB_TROUGH_W = FIG_PANEL_L  # wide trough — slightly visible
-
-        # --- Slim layouts (no arrows) --------------------------------
-        for _orient, _sticky in [("Vertical", "ns"), ("Horizontal", "ew")]:
-            st.layout(f"Win11Slim.{_orient}.TScrollbar", [
-                (f"{_orient}.Scrollbar.trough", {
-                    "sticky": _sticky,
-                    "children": [
-                        (f"{_orient}.Scrollbar.thumb", {
-                            "expand": "1", "sticky": "nswe",
-                        }),
-                    ],
-                }),
-            ])
-            st.configure(f"Win11Slim.{_orient}.TScrollbar",
-                background=_SB_THUMB,
-                troughcolor=_SB_TROUGH,
-                bordercolor=_SB_TROUGH,
-                lightcolor=_SB_TROUGH,
-                darkcolor=_SB_TROUGH,
-                gripcount=0, relief="flat", borderwidth=0, width=_SB_SLIM_W,
-            )
-            st.map(f"Win11Slim.{_orient}.TScrollbar",
-                background=[("active", _SB_THUMB_H), ("pressed", FIG_ACCENT)],
-            )
-
-        # --- Wide layouts (with up/down arrows) ----------------------
-        st.layout("Win11Wide.Vertical.TScrollbar", [
-            ("Vertical.Scrollbar.trough", {
-                "sticky": "ns",
-                "children": [
-                    ("Vertical.Scrollbar.uparrow",   {"side": "top",    "sticky": ""}),
-                    ("Vertical.Scrollbar.thumb",      {"expand": "1",    "sticky": "nswe"}),
-                    ("Vertical.Scrollbar.downarrow",  {"side": "bottom", "sticky": ""}),
+        # Keep a fixed width on hover so the lists and canvas do not jump.
+        for orient, sticky in (("Vertical", "ns"), ("Horizontal", "ew")):
+            name = f"{orient}.TScrollbar"
+            st.layout(name, [(f"{orient}.Scrollbar.trough", {
+                "sticky": sticky, "children": [
+                    (f"{orient}.Scrollbar.thumb", {"expand": True, "sticky": "nswe"}),
                 ],
-            }),
-        ])
-        st.configure("Win11Wide.Vertical.TScrollbar",
-            background=_SB_THUMB_H,
-            troughcolor=_SB_TROUGH_W,
-            bordercolor=_SB_TROUGH_W,
-            lightcolor=_SB_TROUGH_W,
-            darkcolor=_SB_TROUGH_W,
-            arrowcolor=FIG_TEXT2,
-            arrowsize=11,
-            gripcount=0, relief="flat", borderwidth=0, width=_SB_WIDE_W,
-        )
-        st.map("Win11Wide.Vertical.TScrollbar",
-            background=[("active", FIG_ACCENT), ("pressed", FIG_ACCENT_H)],
-            arrowcolor=[("active", FIG_TEXT)],
-        )
-
-        st.layout("Win11Wide.Horizontal.TScrollbar", [
-            ("Horizontal.Scrollbar.trough", {
-                "sticky": "ew",
-                "children": [
-                    ("Horizontal.Scrollbar.leftarrow",  {"side": "left",  "sticky": ""}),
-                    ("Horizontal.Scrollbar.thumb",       {"expand": "1",   "sticky": "nswe"}),
-                    ("Horizontal.Scrollbar.rightarrow",  {"side": "right", "sticky": ""}),
-                ],
-            }),
-        ])
-        st.configure("Win11Wide.Horizontal.TScrollbar",
-            background=_SB_THUMB_H,
-            troughcolor=_SB_TROUGH_W,
-            bordercolor=_SB_TROUGH_W,
-            lightcolor=_SB_TROUGH_W,
-            darkcolor=_SB_TROUGH_W,
-            arrowcolor=FIG_TEXT2,
-            arrowsize=11,
-            gripcount=0, relief="flat", borderwidth=0, width=_SB_WIDE_W,
-        )
-        st.map("Win11Wide.Horizontal.TScrollbar",
-            background=[("active", FIG_ACCENT), ("pressed", FIG_ACCENT_H)],
-            arrowcolor=[("active", FIG_TEXT)],
-        )
-
-        # Keep legacy Vertical/Horizontal.TScrollbar as slim aliases
-        for _orient, _sticky in [("Vertical", "ns"), ("Horizontal", "ew")]:
-            st.layout(f"{_orient}.TScrollbar", [
-                (f"{_orient}.Scrollbar.trough", {
-                    "sticky": _sticky,
-                    "children": [
-                        (f"{_orient}.Scrollbar.thumb", {
-                            "expand": "1", "sticky": "nswe",
-                        }),
-                    ],
-                }),
-            ])
-            st.configure(f"{_orient}.TScrollbar",
-                background=_SB_THUMB,
-                troughcolor=_SB_TROUGH,
-                bordercolor=_SB_TROUGH,
-                lightcolor=_SB_TROUGH,
-                darkcolor=_SB_TROUGH,
-                gripcount=0, relief="flat", borderwidth=0, width=_SB_SLIM_W,
+            })])
+            st.configure(
+                name, background=UI["SCROLL"], troughcolor=FIG_BG,
+                bordercolor=FIG_BG, lightcolor=UI["SCROLL"], darkcolor=UI["SCROLL"],
+                gripcount=0, relief="flat", borderwidth=0, width=9,
+            )
+            st.map(
+                name,
+                background=[("disabled", FIG_BG), ("pressed", FIG_ACCENT), ("active", FIG_TEXT2)],
+                lightcolor=[("disabled", FIG_BG), ("pressed", FIG_ACCENT), ("active", FIG_TEXT2)],
+                darkcolor=[("disabled", FIG_BG), ("pressed", FIG_ACCENT), ("active", FIG_TEXT2)],
             )
 
         # ── Apply Windows dark title bar (also after window is mapped) ──
@@ -2116,7 +1980,7 @@ class AutoRawGui(tk.Tk):
         if sys.platform != "win32":
             return
         target = window or self
-        dark = self._resolve_dark(self._theme_choice)
+        dark = UI is not PALETTES["light"]
         try:
             import ctypes
 
@@ -2131,13 +1995,9 @@ class AutoRawGui(tk.Tk):
                 dwmapi.DwmSetWindowAttribute(
                     hwnd, attr, ctypes.byref(val), ctypes.sizeof(val),
                 )
-            # Title bar / border tint (BGR) — matches current app palette.
-            if dark:
-                caption_bgr = 0x00141414
-                text_bgr = 0x00f0f0f0
-            else:
-                caption_bgr = 0x00f0f0f0
-                text_bgr = 0x00141414
+            # DWM expects COLORREF values (BGR).
+            caption_bgr = int.from_bytes(bytes.fromhex(FIG_BG[1:]), "little")
+            text_bgr = int.from_bytes(bytes.fromhex(FIG_TEXT[1:]), "little")
             caption = ctypes.c_int(caption_bgr)
             text = ctypes.c_int(text_bgr)
             for attr, value in ((34, caption), (35, caption), (36, text)):
@@ -2165,7 +2025,7 @@ class AutoRawGui(tk.Tk):
             bg=FIG_PANEL,
             fg=FIG_TEXT,
             activebackground=FIG_PANEL_L,
-            activeforeground="#ffffff",
+            activeforeground=FIG_TEXT,
             disabledforeground=FIG_TEXT2,
             selectcolor=FIG_ACCENT,
             relief="flat",
@@ -2233,7 +2093,7 @@ class AutoRawGui(tk.Tk):
         y: int | None = None,
         level: int = 0,
     ) -> tk.Toplevel:
-        """Cursor-like dark dropdown without native Windows white borders."""
+        """Open a themed menu at its trigger."""
         self._close_custom_menus(level)
         if level == 0:
             self._ensure_global_click_handler()
@@ -2246,14 +2106,63 @@ class AutoRawGui(tk.Tk):
         body = tk.Frame(popup, bg=FIG_PANEL, bd=0, highlightthickness=0)
         body.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
 
-        row_width = 262
+        row_width = 284
+        body.configure(pady=4)
 
-        def set_row_active(row: tk.Frame, active: bool) -> None:
-            bg = FIG_PANEL_L if active else FIG_PANEL
-            row.configure(bg=bg)
-            for child in row.winfo_children():
-                if isinstance(child, tk.Widget):
-                    child.configure(bg=bg)
+        rows: list[tuple[tk.Frame, dict[str, object]]] = []
+        active_index = -1
+
+        def highlight(index: int) -> None:
+            nonlocal active_index
+            if index == active_index:
+                return
+            self._close_custom_menus(level + 1)
+            for row_index in (active_index, index):
+                if row_index >= 0:
+                    row = rows[row_index][0]
+                    bg = FIG_PANEL_L if row_index == index else FIG_PANEL
+                    row.configure(bg=bg)
+                    for child in row.winfo_children():
+                        child.configure(bg=bg)
+            active_index = index
+
+        def open_submenu(index: int) -> None:
+            row, item = rows[index]
+            children = item.get("children")
+            if isinstance(children, list):
+                self._show_custom_menu(row, children, level=level + 1)
+
+        def activate(index: int) -> str:
+            highlight(index)
+            command = rows[index][1].get("command")
+            if callable(command):
+                self._close_custom_menus()
+                command()
+            else:
+                open_submenu(index)
+            return "break"
+
+        def hover(index: int) -> None:
+            if active_index != index:
+                highlight(index)
+                open_submenu(index)
+
+        def move(direction: int) -> str:
+            if rows:
+                if active_index < 0:
+                    index = 0 if direction > 0 else len(rows) - 1
+                else:
+                    index = (active_index + direction) % len(rows)
+                highlight(index)
+            return "break"
+
+        def back(_event: tk.Event) -> str:
+            self._close_custom_menus(level)
+            if level and self._menu_popups:
+                self._menu_popups[-1].focus_force()
+            elif anchor.winfo_exists():
+                anchor.focus_set()
+            return "break"
 
         for item in items:
             if item.get("separator"):
@@ -2265,9 +2174,7 @@ class AutoRawGui(tk.Tk):
             label = str(item.get("label", ""))
             shortcut = str(item.get("shortcut", ""))
             children = item.get("children")
-            command = item.get("command")
-
-            row = tk.Frame(body, bg=FIG_PANEL, height=26, width=row_width,
+            row = tk.Frame(body, bg=FIG_PANEL, height=30, width=row_width,
                            bd=0, highlightthickness=0, cursor="hand2")
             row.pack(fill=tk.X, padx=4, pady=0)
             row.pack_propagate(False)
@@ -2286,41 +2193,22 @@ class AutoRawGui(tk.Tk):
                 tk.Label(row, text=shortcut, bg=FIG_PANEL, fg=FIG_TEXT2,
                          font=("Segoe UI", 8), padx=10).pack(side=tk.RIGHT)
 
-            def on_enter(_event: tk.Event, row=row, children=children) -> None:
-                set_row_active(row, True)
-                if isinstance(children, list):
-                    self._show_custom_menu(
-                        row,
-                        children,  # type: ignore[arg-type]
-                        x=row.winfo_rootx() + row.winfo_width() - 2,
-                        y=row.winfo_rooty() - 1,
-                        level=level + 1,
-                    )
-                else:
-                    self._close_custom_menus(level + 1)
-
-            def on_leave(_event: tk.Event, row=row, children=children) -> None:
-                if not children:
-                    set_row_active(row, False)
-
-            def on_click(_event: tk.Event, command=command) -> str:
-                if callable(command):
-                    self._close_custom_menus()
-                    command()
-                return "break"
-
+            index = len(rows)
+            rows.append((row, item))
             for widget in (row, *row.winfo_children()):
-                widget.bind("<Enter>", on_enter)
-                widget.bind("<Leave>", on_leave)
-                widget.bind("<Button-1>", on_click)
+                widget.bind("<Enter>", lambda _e, i=index: hover(i))
+                widget.bind("<Button-1>", lambda _e, i=index: activate(i))
 
-        if x is None:
-            x = anchor.winfo_rootx()
-        if y is None:
-            y = anchor.winfo_rooty() + anchor.winfo_height()
-
-        popup.geometry(f"+{x}+{y}")
         popup.update_idletasks()
+        if x is None:
+            x = anchor.winfo_rootx() + (anchor.winfo_width() if level else 0)
+            if level and x + popup.winfo_reqwidth() > self.winfo_screenwidth():
+                x = anchor.winfo_rootx() - popup.winfo_reqwidth()
+        if y is None:
+            y = anchor.winfo_rooty() + (0 if level else anchor.winfo_height())
+        x = max(0, min(x, self.winfo_screenwidth() - popup.winfo_reqwidth()))
+        y = max(0, min(y, self.winfo_screenheight() - popup.winfo_reqheight()))
+        popup.geometry(f"+{x}+{y}")
         popup.lift(self)
         try:
             popup.attributes("-topmost", True)
@@ -2331,68 +2219,39 @@ class AutoRawGui(tk.Tk):
             popup.focus_force()
         except tk.TclError:
             pass
-        popup.bind("<Escape>", lambda _e: self._close_custom_menus())
+        popup.bind("<Escape>", back)
+        popup.bind("<Left>", back)
+        popup.bind("<Up>", lambda _e: move(-1))
+        popup.bind("<Down>", lambda _e: move(1))
+        popup.bind("<Right>", lambda _e: open_submenu(active_index) if active_index >= 0 else None)
+        popup.bind("<Return>", lambda _e: activate(active_index) if active_index >= 0 else move(1))
+        popup.bind("<space>", lambda _e: activate(active_index) if active_index >= 0 else move(1))
 
         self._menu_popups.append(popup)
         return popup
 
-    def _make_menubar_item(self, parent: tk.Widget, text: str, items: list[dict[str, object]]) -> tk.Label:
-        """Dark custom menubar item; native Windows menubar cannot be recolored."""
-        item = tk.Label(
-            parent,
-            text=text,
-            bg=FIG_BG,
-            fg=FIG_TEXT,
-            padx=10,
-            pady=3,
-            font=("Segoe UI", 9),
-            cursor="hand2",
-        )
+    def _make_menubar_item(self, parent: tk.Widget, text: str, items: list[dict[str, object]]) -> ttk.Button:
+        item = ttk.Button(parent, text=text, style="Menu.TButton", cursor="hand2")
         item._autoraw_menubar_item = True  # type: ignore[attr-defined]
-
-        def set_active(active: bool) -> None:
-            item.configure(bg=FIG_PANEL_L if active else FIG_BG,
-                           fg="#ffffff" if active else FIG_TEXT)
-
-        def show_menu(_event: tk.Event | None = None) -> str:
-            set_active(True)
-            self._show_custom_menu(item, items)
-            self.after(120, lambda: set_active(False))
-            return "break"
-
-        item.bind("<Enter>", lambda _e: set_active(True))
-        item.bind("<Leave>", lambda _e: set_active(False))
-        item.bind("<Button-1>", show_menu)
-        item.bind("<Return>", show_menu)
-        item.bind("<space>", show_menu)
-        item.configure(takefocus=1)
-        item.pack(side=tk.LEFT, padx=(2, 0))
+        item.configure(command=lambda: self._show_custom_menu(item, items))
+        item.bind("<Return>", lambda _e: item.invoke())
+        item.pack(side=tk.LEFT, padx=(0, 3))
         return item
 
-    def _win11_sb(
-        self,
-        parent: tk.Widget,
-        orient: str = tk.VERTICAL,
-        **kw: object,
-    ) -> ttk.Scrollbar:
-        """Win11-style scrollbar: 4 px idle, expands to 12 px with arrows on hover."""
-        o = "Vertical" if orient == tk.VERTICAL else "Horizontal"
-        slim = f"Win11Slim.{o}.TScrollbar"
-        wide = f"Win11Wide.{o}.TScrollbar"
+    @staticmethod
+    def _connect_scrollbar(bar: ttk.Scrollbar) -> Callable[[str, str], None]:
+        def set_view(first: str, last: str) -> None:
+            bar.set(first, last)
+            bar.state(["disabled"] if float(first) <= 0 and float(last) >= 1 else ["!disabled"])
+        return set_view
 
-        sb = ttk.Scrollbar(parent, orient=orient, style=slim, **kw)  # type: ignore[arg-type]
-        sb.bind("<Enter>", lambda _e: sb.configure(style=wide))
-        sb.bind("<Leave>", lambda _e: sb.configure(style=slim))
-        return sb
-
-    def _section_label(self, parent: tk.Widget, text: str) -> None:
+    def _section_label(self, parent: tk.Widget, text: str) -> tk.Frame:
         bg = str(parent.cget("bg"))
         row = tk.Frame(parent, bg=bg)
-        row.pack(fill=tk.X, padx=10, pady=(10, 6))
-        # accent pip
-        tk.Frame(row, bg=FIG_ACCENT, width=3, height=14).pack(side=tk.LEFT, padx=(0, 6))
-        tk.Label(row, text=text.upper(), bg=bg,
-                 fg=FIG_TEXT2, font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT, anchor=tk.W)
+        row.pack(fill=tk.X, padx=12, pady=(10, 7))
+        tk.Label(row, text=text, bg=bg,
+                 fg=FIG_TEXT, font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT, anchor=tk.W)
+        return row
 
     def _hsep(self, parent: tk.Widget) -> None:
         tk.Frame(parent, bg=FIG_BORDER, height=1).pack(fill=tk.X)
@@ -2420,18 +2279,16 @@ class AutoRawGui(tk.Tk):
     def _draw_check(self, canvas: tk.Canvas, checked: bool) -> None:
         canvas.delete("all")
         bg = str(canvas.cget("bg"))
+        hover = getattr(canvas, "_hover", False)
+        focus = canvas.focus_get() is canvas
+        fill = (UI["PRIMARY_H"] if hover else UI["PRIMARY"]) if checked else (FIG_PANEL_L if hover else bg)
+        outline = FIG_ACCENT if checked or hover else UI["SCROLL"]
+        if focus:
+            self._rounded_rect(canvas, 1, 1, 19, 19, 5, fill=bg, outline=FIG_ACCENT)
+        self._rounded_rect(canvas, 3, 3, 17, 17, 4, fill=fill, outline=outline)
         if checked:
-            # filled accent square + white tick
-            self._rounded_rect(canvas, 1, 1, 19, 19, 4,
-                                fill=FIG_ACCENT, outline=FIG_ACCENT, width=1)
-            canvas.create_line(5, 10, 8, 14, 15, 6,
-                                fill="#ffffff", width=2,
-                                capstyle=tk.ROUND, joinstyle=tk.ROUND)
-        else:
-            # transparent interior, always-visible border (FIG_TEXT2 = medium gray)
-            self._rounded_rect(canvas, 1, 1, 19, 19, 4,
-                                fill=bg, outline=FIG_TEXT2, width=1)
-        canvas.configure(highlightthickness=0)
+            canvas.create_line(6, 10, 9, 13, 14, 7, fill=UI["ON_PRIMARY"], width=2,
+                               capstyle=tk.ROUND, joinstyle=tk.ROUND)
 
     def _make_check(
         self,
@@ -2439,10 +2296,10 @@ class AutoRawGui(tk.Tk):
         checked: bool,
         command,
         *,
-        bg: str = FIG_BG,
+        bg: str | None = None,
         tooltip_text: str | None = None,
     ) -> tk.Canvas:
-        canvas = tk.Canvas(parent, width=20, height=20, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        canvas = tk.Canvas(parent, width=20, height=20, bg=bg or FIG_BG, highlightthickness=0, bd=0, cursor="hand2")
         canvas._checked = checked  # type: ignore[attr-defined]
         self._draw_check(canvas, checked)
 
@@ -2456,11 +2313,16 @@ class AutoRawGui(tk.Tk):
         canvas.bind("<Button-1>", toggle)
         canvas.bind("<Return>", toggle)
         canvas.bind("<space>", toggle)
-        canvas.bind("<Enter>", lambda _e: canvas.configure(bg=FIG_PANEL_L if bg == FIG_BG else bg))
-        canvas.bind("<Leave>", lambda _e: canvas.configure(bg=bg))
+        def redraw(event: tk.Event) -> None:
+            if event.type in (tk.EventType.Enter, tk.EventType.Leave):
+                canvas._hover = event.type == tk.EventType.Enter
+            if event.type == tk.EventType.FocusIn and tooltip_text:
+                self.set_progress(self.progress_var.get(), tooltip_text)
+            self._draw_check(canvas, canvas._checked)
+
+        for event in ("<Enter>", "<Leave>", "<FocusIn>", "<FocusOut>"):
+            canvas.bind(event, redraw)
         canvas.configure(takefocus=1)
-        if tooltip_text:
-            canvas.bind("<FocusIn>", lambda _e: self.set_progress(self.progress_var.get(), tooltip_text))
         return canvas
 
     def _draw_switch(self, canvas: tk.Canvas, enabled: bool) -> None:
@@ -2475,15 +2337,14 @@ class AutoRawGui(tk.Tk):
     def _draw_modern_switch(self, canvas: tk.Canvas, enabled: bool, *, hover: bool = False) -> None:
         """Компактный переключатель в стиле Win11 / iOS."""
         canvas.delete("all")
-        track_off = "#404040" if not hover else "#4a4a4a"
-        track_on = FIG_ACCENT_H if hover else FIG_ACCENT
+        track_off = FIG_PANEL_L if hover else FIG_INPUT
+        track_on = UI["PRIMARY_H"] if hover else UI["PRIMARY"]
         track = track_on if enabled else track_off
-        outline = track_on if enabled else FIG_BORDER
+        outline = FIG_ACCENT if canvas.focus_get() is canvas else (track_on if enabled else UI["SCROLL"])
         self._rounded_rect(canvas, 1, 2, 45, 22, 11, fill=track, outline=outline, width=1)
         knob_x = 33 if enabled else 13
-        canvas.create_oval(knob_x - 8, 4, knob_x + 8, 20, fill="#ffffff", outline="", tags="knob")
-        if enabled:
-            canvas.create_oval(knob_x - 7, 5, knob_x + 7, 19, fill="#ffffff", outline=FIG_ACCENT, width=1)
+        canvas.create_oval(knob_x - 6, 6, knob_x + 6, 18,
+                           fill=UI["ON_PRIMARY"] if enabled else FIG_TEXT2, outline="")
 
     def _make_switch(
         self,
@@ -2516,38 +2377,40 @@ class AutoRawGui(tk.Tk):
         canvas.bind("<space>", toggle)
         canvas.bind("<Enter>", lambda _e: (setattr(canvas, "_hover", True), redraw()))
         canvas.bind("<Leave>", lambda _e: (setattr(canvas, "_hover", False), redraw()))
+        canvas.bind("<FocusIn>", lambda _e: redraw())
+        canvas.bind("<FocusOut>", lambda _e: redraw())
         canvas.configure(takefocus=1)
         return canvas
 
     def _build_menubar(self, *, before: tk.Widget | None = None) -> None:
-        """Dark custom menubar — native Windows menubar ignores Tk colors."""
+        """Build the workspace menus using the current palette."""
         try:
             self.config(menu="")
         except tk.TclError:
             pass
 
-        menubar = tk.Frame(self, bg=FIG_BG, height=25, bd=0, highlightthickness=0)
+        menubar = tk.Frame(self, bg=FIG_BG, bd=0, highlightthickness=0)
         self._menubar_frame = menubar
         pack_kw: dict[str, object] = dict(fill=tk.X)
         if before is not None:
             pack_kw["before"] = before
         menubar.pack(**pack_kw)  # type: ignore[arg-type]
-        menubar.pack_propagate(False)
         inner = tk.Frame(menubar, bg=FIG_BG, bd=0, highlightthickness=0)
-        inner.pack(side=tk.LEFT, fill=tk.Y, padx=(4, 0))
         tk.Frame(menubar, bg=FIG_BORDER, height=1, bd=0).pack(side=tk.BOTTOM, fill=tk.X)
+        inner.pack(side=tk.LEFT, padx=10, pady=3)
 
         # ── Вид ─────────────────────────────────────────────────────
         theme_items: list[dict[str, object]] = []
         for _lbl, _mode in (
-            ("☀  Светлая", "light"),
-            ("🌙  Тёмная",  "dark"),
-            ("⚙  Как в системе", "system"),
+            ("Светлая", "light"),
+            ("Тёмная", "dark"),
+            ("Ночное небо", "night_sky"),
+            ("Как в системе", "system"),
         ):
             _is_cur = (self._theme_choice == _mode)
             theme_items.append(
                 dict(
-                    label=("✓  " if _is_cur else "    ") + _lbl,
+                    label=_lbl, checked=_is_cur,
                     command=lambda m=_mode: self._change_theme(m),
                 )
             )
@@ -2574,7 +2437,7 @@ class AutoRawGui(tk.Tk):
             _is_cur = self._load_mode_choice == _mode
             load_mode_items.append(
                 dict(
-                    label=("✓  " if _is_cur else "    ") + _lbl,
+                    label=_lbl, checked=_is_cur,
                     command=lambda m=_mode: self._change_load_mode(m),
                 )
             )
@@ -2589,11 +2452,11 @@ class AutoRawGui(tk.Tk):
         # ── Инструменты ─────────────────────────────────────────────
         enable_tools_items: list[dict[str, object]] = [
             dict(
-                label=("✓  " if self.use_droplet_var.get() else "    ") + "Дроплет",
+                label="Дроплет", checked=self.use_droplet_var.get(),
                 command=self._toggle_use_droplet,
             ),
             dict(
-                label=("✓  " if self.use_autoaction_var.get() else "    ") + "АвтоЭкшен",
+                label="АвтоЭкшен", checked=self.use_autoaction_var.get(),
                 command=self._toggle_use_autoaction,
             ),
         ]
@@ -2633,29 +2496,35 @@ class AutoRawGui(tk.Tk):
         self.bind_all("<KeyRelease-space>", self._preview_space_release)
 
         # ── Path / action toolbar ─────────────────────────────────────
-        bar = tk.Frame(self, bg=FIG_PANEL, height=44)
+        bar = tk.Frame(self, bg=FIG_PANEL)
         self._toolbar_bar = bar
         bar.pack(fill=tk.X)
-        bar.pack_propagate(False)
         tk.Frame(bar, bg=FIG_BORDER, height=1).pack(side=tk.BOTTOM, fill=tk.X)
 
         bar_inner = tk.Frame(bar, bg=FIG_PANEL)
-        bar_inner.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
+        bar_inner.pack(fill=tk.BOTH, expand=True, padx=12, pady=8)
 
-        self.drop_var = tk.StringVar(value="Перетащите папки для добавления…")
+        if not hasattr(self, "drop_var"):
+            self.drop_var = tk.StringVar(value="Перетащите папки для добавления…")
+        tk.Label(bar_inner, text="Папка съёмки", bg=FIG_PANEL, fg=FIG_TEXT2,
+                 font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 9))
         self.drop_entry = ttk.Entry(bar_inner, textvariable=self.drop_var, font=("Segoe UI", 10))
-        self.drop_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.drop_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8), ipady=1)
         self._bind_entry_editing(self.drop_entry)
 
-        ttk.Button(bar_inner, text="📂", width=3, command=self.pick_folder).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(
+            bar_inner, text="Добавить папки", image=self._ui_icons["folder"],
+            compound=tk.LEFT, command=self.pick_folder, cursor="hand2",
+        ).pack(side=tk.LEFT, padx=(0, 8))
 
         self._export_actions = tk.Frame(bar_inner, bg=FIG_PANEL)
-        self._export_actions.pack(side=tk.LEFT, padx=(2, 12))
+        self._export_actions.pack(side=tk.LEFT)
         self.export_action_btn = ttk.Button(
             self._export_actions,
             text="Экспорт",
             style="Accent.TButton",
             width=11,
+            cursor="hand2",
             command=self._on_export_action,
         )
         self.export_action_btn.pack(side=tk.LEFT)
@@ -2664,19 +2533,23 @@ class AutoRawGui(tk.Tk):
             text="Отмена",
             style="Ghost.TButton",
             width=9,
+            cursor="hand2",
             command=self._cancel_export,
         )
 
         # ── Status bar ───────────────────────────────────────────────
-        sb = tk.Frame(self, bg=FIG_BG, height=22)
+        sb = tk.Frame(self, bg=FIG_BG)
         sb.pack(fill=tk.X)
-        sb.pack_propagate(False)
-        self.progress_var = tk.DoubleVar(value=0)
-        self.progress_bar = ttk.Progressbar(sb, variable=self.progress_var, maximum=100, length=200)
-        self.progress_bar.pack(side=tk.LEFT, padx=(10, 8), pady=4)
-        self.progress_label = tk.StringVar(value="Готово")
+        if not hasattr(self, "progress_var"):
+            self.progress_var = tk.DoubleVar(value=0)
+            self.progress_label = tk.StringVar(value="Готово")
+        progress_track = tk.Frame(sb, bg=FIG_BG, width=116, height=14)
+        progress_track.pack(side=tk.LEFT, padx=(12, 10))
+        progress_track.pack_propagate(False)
+        self.progress_bar = ttk.Progressbar(progress_track, variable=self.progress_var, maximum=100)
+        self.progress_bar.pack(fill=tk.BOTH, expand=True)
         tk.Label(sb, textvariable=self.progress_label, bg=FIG_BG, fg=FIG_TEXT2,
-                 font=("Segoe UI", 9)).pack(side=tk.LEFT)
+                 font=("Segoe UI", 9)).pack(side=tk.LEFT, pady=4)
         tk.Frame(self, bg=FIG_BORDER, height=1).pack(fill=tk.X)
 
         # ── System status bar (bottom) ───────────────────────────────
@@ -2691,20 +2564,20 @@ class AutoRawGui(tk.Tk):
         body.pack(fill=tk.BOTH, expand=True)
 
         # ── Left: folder list ─────────────────────────────────────
-        left = tk.Frame(body, bg=FIG_BG, width=300)
+        left = tk.Frame(body, bg=FIG_BG, width=246)
         left.pack(side=tk.LEFT, fill=tk.Y)
         left.pack_propagate(False)
         self._section_label(left, "Папки")
 
         _tree_frame = tk.Frame(left, bg=FIG_BG)
-        _tree_frame.pack(fill=tk.BOTH, expand=True, padx=(6, 2), pady=(0, 6))
+        _tree_frame.pack(fill=tk.BOTH, expand=True, padx=(10, 5), pady=(0, 8))
 
         self._folder_list_canvas = tk.Canvas(_tree_frame, bg=FIG_BG, highlightthickness=0, bd=0)
-        _folder_sb = self._win11_sb(
+        _folder_sb = ttk.Scrollbar(
             _tree_frame, orient=tk.VERTICAL,
             command=self._folder_list_canvas.yview,
         )
-        self._folder_list_canvas.configure(yscrollcommand=_folder_sb.set)
+        self._folder_list_canvas.configure(yscrollcommand=self._connect_scrollbar(_folder_sb))
         _folder_sb.pack(side=tk.RIGHT, fill=tk.Y)
         self._folder_list_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
@@ -2738,17 +2611,21 @@ class AutoRawGui(tk.Tk):
 
         # ── Etalon reference widget ──────────────────────────────────────
         _ref_w = RIGHT_PANEL_W - 16          # 8 px padding each side
-        _ref_h = _ref_w * 3 // 4             # 4:3 to match output aspect
+        _ref_h = _ref_w * 3 // 4
         self._ref_w = _ref_w
         self._ref_h = _ref_h
         self._ref_photo: ImageTk.PhotoImage | None = None
 
-        # Header row for etalon — icon + label, clean flat Win11 style
-        _ref_hdr = tk.Frame(right, bg=FIG_BG)
-        _ref_hdr.pack(fill=tk.X, padx=8, pady=(8, 4))
-        tk.Frame(_ref_hdr, bg=FIG_ACCENT, width=3, height=14).pack(side=tk.LEFT, padx=(0, 6))
-        tk.Label(_ref_hdr, text="ЭТАЛОН", bg=FIG_BG, fg=FIG_TEXT2,
-                 font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT)
+        ref_header = self._section_label(right, "Эталон")
+        self._ref_reset = ttk.Button(
+            ref_header, text="Сбросить", style="Menu.TButton", command=self._clear_etalon,
+            state=tk.DISABLED, cursor="hand2",
+        )
+        self._ref_reset.pack(side=tk.RIGHT)
+        ttk.Button(
+            ref_header, text="Выбрать…", style="Menu.TButton", command=self._pick_etalon,
+            cursor="hand2",
+        ).pack(side=tk.RIGHT)
 
         # Canvas — no outer border frame, border is drawn by the canvas bg contrast
         self.ref_canvas = tk.Canvas(
@@ -2757,28 +2634,20 @@ class AutoRawGui(tk.Tk):
             highlightbackground=FIG_BORDER, cursor="hand2",
         )
         self.ref_canvas.pack(padx=8, pady=(0, 6))
-        self.ref_canvas.create_text(
-            _ref_w // 2, _ref_h // 2 - 10,
-            text="Эталон не загружен", fill=FIG_TEXT2,
-            font=("Segoe UI", 10),
-        )
-        self.ref_canvas.create_text(
-            _ref_w // 2, _ref_h // 2 + 10,
-            text="Нажмите для выбора", fill=FIG_TEXT2,
-            font=("Segoe UI", 8),
-        )
+        self._display_etalon(None)
         self.ref_canvas.bind("<Button-1>", lambda _e: self._pick_etalon())
 
         self._hsep(right)
+        self._section_label(right, "Кадры")
 
         thumb_wrap = tk.Frame(right, bg=FIG_BG)
-        thumb_wrap.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+        thumb_wrap.pack(fill=tk.BOTH, expand=True, padx=(7, 5), pady=(0, 6))
 
         self.thumb_canvas = tk.Canvas(thumb_wrap, bg=FIG_BG, highlightthickness=0, bd=0)
-        thumb_scroll = self._win11_sb(
+        thumb_scroll = ttk.Scrollbar(
             thumb_wrap, orient=tk.VERTICAL, command=self.thumb_canvas.yview,
         )
-        self.thumb_canvas.configure(yscrollcommand=thumb_scroll.set)
+        self.thumb_canvas.configure(yscrollcommand=self._connect_scrollbar(thumb_scroll))
         thumb_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.thumb_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
@@ -2803,7 +2672,6 @@ class AutoRawGui(tk.Tk):
         center = self.center_frame
 
         preview_wrap = tk.Frame(center, bg=FIG_BG)
-        preview_wrap.pack(fill=tk.BOTH, expand=True)
         preview_wrap.grid_rowconfigure(0, weight=1)
         preview_wrap.grid_columnconfigure(0, weight=1)
 
@@ -2820,9 +2688,10 @@ class AutoRawGui(tk.Tk):
         preview_scroll_y.grid(row=0, column=1, sticky="ns")
         preview_scroll_x.grid(row=1, column=0, sticky="ew")
         self.preview.configure(
-            xscrollcommand=preview_scroll_x.set,
-            yscrollcommand=preview_scroll_y.set,
+            xscrollcommand=self._connect_scrollbar(preview_scroll_x),
+            yscrollcommand=self._connect_scrollbar(preview_scroll_y),
         )
+        self.preview.bind("<Configure>", self._resize_preview)
         self.preview.bind("<ButtonPress-1>", self.start_drag)
         self.preview.bind("<B1-Motion>",     self.drag_preview)
         self.preview.bind("<ButtonRelease-1>", self.stop_drag)
@@ -2834,22 +2703,28 @@ class AutoRawGui(tk.Tk):
 
         # ── Bottom controls panel ────────────────────────────────────
         bottom = tk.Frame(center, bg=FIG_PANEL)
-        bottom.pack(fill=tk.X)
+        bottom.pack(side=tk.BOTTOM, fill=tk.X)
         tk.Frame(bottom, bg=FIG_BORDER, height=1).pack(fill=tk.X)
+
+        self._section_label(bottom, "Кадрирование")
 
         # ── Sliders + reset ──────────────────────────────────────────
         ctrl_wrap = tk.Frame(bottom, bg=FIG_PANEL)
-        ctrl_wrap.pack(fill=tk.X, padx=16, pady=(10, 0))
+        ctrl_wrap.pack(fill=tk.X, padx=12)
 
         # row 1 — position
         row1 = tk.Frame(ctrl_wrap, bg=FIG_PANEL)
         row1.pack(fill=tk.X)
-        self.offset_x = self._slider(row1, "X",       -450,  450,     self.update_current, "{:.0f}")
-        self.offset_y = self._slider(row1, "Y",       -350,  350,     self.update_current, "{:.0f}")
+        row1.grid_columnconfigure((0, 1), weight=1, uniform="slider")
+        self.offset_x = self._slider(row1, "Сдвиг X", -450, 450, self.update_current, column=0)
+        self.offset_y = self._slider(row1, "Сдвиг Y", -350, 350, self.update_current, column=1)
         # row 2 — transform
         row2 = tk.Frame(ctrl_wrap, bg=FIG_PANEL)
         row2.pack(fill=tk.X, pady=(6, 0))
-        self.zoom     = self._slider(row2, "Масштаб",  ZOOM_MIN, ZOOM_MAX, self.update_current, "{:.2f}")
+        row2.grid_columnconfigure((0, 1), weight=1, uniform="slider")
+        self.zoom = self._slider(
+            row2, "Масштаб", ZOOM_MIN, ZOOM_MAX, self.update_current, "{:.2f}", column=0, origin=1.0,
+        )
         self.rotation = self._slider(
             row2,
             "Поворот",
@@ -2857,15 +2732,19 @@ class AutoRawGui(tk.Tk):
             20,
             self.update_current,
             "{:.1f}°",
+            column=1,
             resolution=0.1,
         )
         self.zoom.set(1.0)
 
         rb = tk.Frame(ctrl_wrap, bg=FIG_PANEL)
-        rb.pack(fill=tk.X, pady=(2, 10))
+        rb.pack(fill=tk.X, pady=(4, 12))
         ttk.Button(rb, text="Сбросить кадр",  command=self.reset_current).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(rb, text="Сбросить папку", command=self.reset_folder).pack(side=tk.LEFT)
 
+        preview_wrap.pack(fill=tk.BOTH, expand=True)
+        self._show_preview_empty("Добавьте папку со снимками", "Перетащите её в окно или воспользуйтесь кнопкой вверху")
+        self.render_folder_tree()
         self.after_idle(self._sync_export_ui)
 
     def _init_colorcor_vars(self) -> None:
@@ -2902,8 +2781,7 @@ class AutoRawGui(tk.Tk):
         head.pack(fill=tk.X, padx=12, pady=(10, 6))
         pip_row = tk.Frame(head, bg=FIG_PANEL)
         pip_row.pack(side=tk.LEFT)
-        tk.Frame(pip_row, bg=FIG_ACCENT, width=3, height=14).pack(side=tk.LEFT, padx=(0, 6))
-        tk.Label(pip_row, text="ЦВЕТОКОР", bg=FIG_PANEL, fg=FIG_TEXT2,
+        tk.Label(pip_row, text="Применять коррекцию", bg=FIG_PANEL, fg=FIG_TEXT,
                  font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
         head_right = tk.Frame(head, bg=FIG_PANEL)
         head_right.pack(side=tk.RIGHT)
@@ -2915,10 +2793,9 @@ class AutoRawGui(tk.Tk):
         tk.Frame(parent, bg=FIG_BORDER, height=1).pack(fill=tk.X)
 
         scroll_wrap = tk.Frame(parent, bg=FIG_PANEL)
-        scroll_wrap.pack(fill=tk.BOTH, expand=True)
         cc_canvas = tk.Canvas(scroll_wrap, bg=FIG_PANEL, highlightthickness=0, bd=0)
-        cc_scroll = self._win11_sb(scroll_wrap, orient=tk.VERTICAL, command=cc_canvas.yview)
-        cc_canvas.configure(yscrollcommand=cc_scroll.set)
+        cc_scroll = ttk.Scrollbar(scroll_wrap, orient=tk.VERTICAL, command=cc_canvas.yview)
+        cc_canvas.configure(yscrollcommand=self._connect_scrollbar(cc_scroll))
         cc_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         cc_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
@@ -2934,6 +2811,7 @@ class AutoRawGui(tk.Tk):
         cc_inner.bind("<Configure>", _on_inner_configure)
         cc_canvas.bind("<Configure>", _on_canvas_configure)
         cc_canvas.bind("<MouseWheel>", lambda e: cc_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        cc_inner.bind("<MouseWheel>", lambda e: cc_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
 
         sliders = [
             ("Экспозиция", -30, 30, "{:.0f}", self.exposure_var),
@@ -2953,16 +2831,22 @@ class AutoRawGui(tk.Tk):
                 end,
                 self.update_current,
                 fmt,
-                stacked=True,
                 existing_var=var,
-                editable=True,
             )
 
         foot = tk.Frame(parent, bg=FIG_PANEL)
-        foot.pack(fill=tk.X, padx=12, pady=(4, 10))
-        ttk.Button(foot, text="Сохранить", command=self.save_color_settings).pack(fill=tk.X, pady=(0, 4))
-        ttk.Button(foot, text="Сбросить", command=self.reset_color_settings).pack(fill=tk.X, pady=(0, 4))
-        ttk.Button(foot, text="Применить к папке", command=self.apply_look_to_folder).pack(fill=tk.X)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=12, pady=(6, 10))
+        foot.grid_columnconfigure((0, 1), weight=1, uniform="actions")
+        ttk.Button(foot, text="Сохранить", command=self.save_color_settings,
+                   style="Accent.TButton").grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        ttk.Button(foot, text="Сбросить", command=self.reset_color_settings).grid(
+            row=0, column=1, sticky="ew", padx=(3, 0),
+        )
+        ttk.Button(foot, text="Применить к папке", command=self.apply_look_to_folder).grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0),
+        )
+        scroll_wrap.pack(fill=tk.BOTH, expand=True)
+
 
     def show_colorcor_window(self) -> None:
         if self._colorcor_win is not None and self._colorcor_win.winfo_exists():
@@ -2974,8 +2858,8 @@ class AutoRawGui(tk.Tk):
         win = tk.Toplevel(self)
         self._colorcor_win = win
         win.title("Цветокор")
-        win.geometry(f"{COLORCOR_PANEL_W + 24}x560")
-        win.minsize(COLORCOR_PANEL_W + 24, 420)
+        win.geometry(f"{COLORCOR_PANEL_W + 32}x620")
+        win.minsize(COLORCOR_PANEL_W + 32, 440)
         win.resizable(True, True)
         win.configure(bg=FIG_BG)
         win.transient(self)
@@ -2988,7 +2872,7 @@ class AutoRawGui(tk.Tk):
         win.protocol("WM_DELETE_WINDOW", _close)
 
         panel = tk.Frame(win, bg=FIG_PANEL)
-        panel.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+
 
         if is_raw_export_mode(self._export_mode_choice):
             hint = tk.Frame(panel, bg=FIG_PANEL_L, padx=10, pady=8)
@@ -2999,15 +2883,16 @@ class AutoRawGui(tk.Tk):
                 bg=FIG_PANEL_L,
                 fg=FIG_TEXT2,
                 font=("Segoe UI", 8),
-                wraplength=COLORCOR_PANEL_W - 8,
+                wraplength=COLORCOR_PANEL_W - 46,
                 justify=tk.LEFT,
             ).pack(anchor="w")
 
         self._build_colorcor_panel(panel)
 
         btn_row = tk.Frame(win, bg=FIG_BG)
-        btn_row.pack(fill=tk.X, padx=12, pady=(0, 12))
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, padx=12, pady=(0, 12))
         ttk.Button(btn_row, text="Закрыть", command=_close).pack(side=tk.RIGHT)
+        panel.pack(fill=tk.BOTH, expand=True, padx=12, pady=(12, 8))
 
     def _refresh_menubar(self) -> None:
         if self._menubar_frame is not None:
@@ -3167,12 +3052,12 @@ class AutoRawGui(tk.Tk):
 
         win = tk.Toplevel(self)
         win.overrideredirect(True)
-        win.configure(bg="#1a1a1a")
+        win.configure(bg=FIG_BORDER)
         win.attributes("-topmost", True)
         self._banner_toast = win
 
-        shell = tk.Frame(win, bg="#1a1a1a", bd=0, highlightthickness=0)
-        shell.pack(fill=tk.BOTH, expand=True)
+        shell = tk.Frame(win, bg=FIG_PANEL, bd=0, highlightthickness=0)
+        shell.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
 
         hero = tk.Canvas(shell, width=toast_w, height=hero_h, highlightthickness=0, bd=0, cursor="arrow")
         hero.pack(fill=tk.X)
@@ -3184,12 +3069,12 @@ class AutoRawGui(tk.Tk):
             self._banner_toast_photo = ImageTk.PhotoImage(fit)
             hero.create_image(0, 0, anchor=tk.NW, image=self._banner_toast_photo)
         else:
-            hero.configure(bg=FIG_ACCENT)
+            hero.configure(bg=UI["PRIMARY"])
             hero.create_text(
                 toast_w // 2,
                 hero_h // 2,
                 text=fallback_icon,
-                fill="#ffffff",
+                fill=UI["ON_PRIMARY"],
                 font=("Segoe UI", 48, "bold"),
             )
 
@@ -3199,31 +3084,21 @@ class AutoRawGui(tk.Tk):
             else:
                 self._close_banner_toast()
 
-        # ── Modern close button ──────────────────────────────────────
-        close_btn = tk.Label(
-            hero,
-            text="×",
-            fg="#c8c8c8",
-            bg="#242424",
-            font=("Segoe UI", 13, "bold"),
-            padx=7,
-            pady=2,
+        close_btn = ttk.Button(
+            hero, image=self._ui_icons["close"], style="Icon.TButton", command=_close,
             cursor="hand2",
         )
         hero.create_window(toast_w - 10, 10, window=close_btn, anchor=tk.NE)
-        close_btn.bind("<Enter>", lambda _e: close_btn.configure(bg="#c0392b", fg="#ffffff"))
-        close_btn.bind("<Leave>", lambda _e: close_btn.configure(bg="#242424", fg="#c8c8c8"))
-        close_btn.bind("<Button-1>", _close)
 
-        body = tk.Frame(shell, bg="#1a1a1a", width=toast_w)
+        body = tk.Frame(shell, bg=FIG_PANEL, width=toast_w)
         body.pack(fill=tk.X)
 
-        head = tk.Frame(body, bg="#1a1a1a")
+        head = tk.Frame(body, bg=FIG_PANEL)
         head.pack(fill=tk.X, padx=16, pady=(12, 0))
         tk.Label(
             head,
             text=APP_NAME,
-            bg="#1a1a1a",
+            bg=FIG_PANEL,
             fg=FIG_TEXT2,
             font=("Segoe UI", 9),
         ).pack(side=tk.LEFT)
@@ -3231,8 +3106,8 @@ class AutoRawGui(tk.Tk):
         tk.Label(
             body,
             text=title,
-            bg="#1a1a1a",
-            fg="#ffffff",
+            bg=FIG_PANEL,
+            fg=FIG_TEXT,
             font=("Segoe UI", 13, "bold"),
             anchor="w",
         ).pack(fill=tk.X, padx=16, pady=(8, 4))
@@ -3240,7 +3115,7 @@ class AutoRawGui(tk.Tk):
         tk.Label(
             body,
             text=detail,
-            bg="#1a1a1a",
+            bg=FIG_PANEL,
             fg=FIG_TEXT2,
             font=("Segoe UI", 10),
             justify=tk.LEFT,
@@ -3248,56 +3123,14 @@ class AutoRawGui(tk.Tk):
             wraplength=toast_w - 32,
         ).pack(fill=tk.X, padx=16)
 
-        btn_row = tk.Frame(body, bg="#1a1a1a")
+        btn_row = tk.Frame(body, bg=FIG_PANEL)
         btn_row.pack(fill=tk.X, padx=16, pady=(10, 14))
 
-        def _primary(_event: tk.Event | None = None) -> None:
-            on_primary()
-
-        def _secondary(_event: tk.Event | None = None) -> None:
-            if on_secondary is not None:
-                on_secondary()
-
-        def _subtle_btn(
-            parent: tk.Frame,
-            text: str,
-            command: Callable[[], None],
-            *,
-            accent: bool = False,
-        ) -> tk.Label:
-            bg = "#2e2e2e" if accent else "#1a1a1a"
-            fg = "#e0e0e0" if accent else "#7a7a7a"
-            btn = tk.Label(
-                parent,
-                text=text,
-                bg=bg,
-                fg=fg,
-                font=("Segoe UI", 9),
-                padx=12,
-                pady=5,
-                cursor="hand2",
-            )
-            hover_bg = "#3a3a3a" if accent else "#242424"
-            hover_fg = "#ffffff"
-
-            def _enter(_e: tk.Event) -> None:
-                btn.configure(bg=hover_bg, fg=hover_fg)
-
-            def _leave(_e: tk.Event) -> None:
-                btn.configure(bg=bg, fg=fg)
-
-            btn.bind("<Button-1>", lambda _e: command())
-            btn.bind("<Enter>", _enter)
-            btn.bind("<Leave>", _leave)
-            return btn
-
-        if secondary_text:
-            actions = tk.Frame(btn_row, bg="#1a1a1a")
-            actions.pack(anchor="w")
-            _subtle_btn(actions, primary_text, _primary, accent=True).pack(side=tk.LEFT, padx=(0, 8))
-            _subtle_btn(actions, secondary_text, _secondary).pack(side=tk.LEFT)
-        else:
-            _subtle_btn(btn_row, primary_text, _primary).pack(anchor="w")
+        ttk.Button(btn_row, text=primary_text, command=on_primary,
+                   style="Accent.TButton").pack(side=tk.LEFT)
+        if secondary_text and on_secondary is not None:
+            ttk.Button(btn_row, text=secondary_text, command=on_secondary,
+                       style="Ghost.TButton").pack(side=tk.LEFT, padx=(8, 0))
 
         win.update_idletasks()
         actual_h = shell.winfo_reqheight()
@@ -3404,157 +3237,162 @@ class AutoRawGui(tk.Tk):
         label: str,
         start: float,
         end: float,
-        command,
+        command: Callable[[], None],
         fmt: str = "{:.0f}",
-        compact: bool = False,
-        stacked: bool = False,
+        *,
+        column: int | None = None,
         existing_var: tk.Variable | None = None,
-        editable: bool = False,
         resolution: float | None = None,
-    ) -> tk.DoubleVar:
-        """Canvas slider — thin track, accent fill, round thumb.
-        compact=True → smaller (used for colour-correction row).
-        stacked=True → full-width row (side drawer).
-        existing_var → reuse an existing IntVar/DoubleVar instead of creating a new one.
-        editable=True → поле ввода числа справа от подписи.
-        """
-        TRACK_H  = 2 if compact else 3
-        THUMB_R  = 5 if compact else 7
-        CANVAS_H = 14 if compact else 20
-        FONT_SZ  = 8 if compact else 9
-        BG = FIG_PANEL
-        fmt_suffix = "K" if fmt.rstrip().endswith("K") else ""
+        origin: float | None = None,
+    ) -> tk.Variable:
+        step = resolution if resolution is not None else (0.01 if end - start <= 10 else 1.0)
+        origin = origin if origin is not None else (0 if start < 0 < end else start)
+        suffix = fmt.partition("}")[2]
+        var = existing_var if existing_var is not None else tk.DoubleVar(value=origin)
+        value_text = tk.StringVar(value=fmt.format(var.get()))
 
-        col = tk.Frame(parent, bg=BG)
-        if stacked:
-            col.pack(fill=tk.X, padx=12, pady=(0, 8))
+        col = tk.Frame(parent, bg=FIG_PANEL)
+        if column is None:
+            col.pack(fill=tk.X, padx=12, pady=(0, 3))
         else:
-            col.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 12 if compact else 16))
+            col.grid(row=0, column=column, sticky="ew", padx=(0, 12) if column == 0 else 0)
 
-        hdr = tk.Frame(col, bg=BG)
-        hdr.pack(fill=tk.X, pady=(0, 1))
-        tk.Label(hdr, text=label, bg=BG, fg=FIG_TEXT2,
-                 font=("Segoe UI", FONT_SZ)).pack(side=tk.LEFT)
-        val_str = tk.StringVar()
-        var: tk.Variable = existing_var if existing_var is not None else tk.DoubleVar(value=0.0)
-        syncing: dict[str, bool] = {"entry": False}
+        hdr = tk.Frame(col, bg=FIG_PANEL)
+        hdr.pack(fill=tk.X)
+        tk.Label(hdr, text=label, bg=FIG_PANEL, fg=FIG_TEXT,
+                 font=("Segoe UI", 9)).pack(side=tk.LEFT)
 
-        def format_value() -> str:
-            return fmt.format(var.get())
+        entry = tk.Entry(
+            hdr, textvariable=value_text, width=7 if suffix == "K" else 6,
+            justify="center", bg=FIG_INPUT, fg=FIG_ACCENT, insertbackground=FIG_TEXT,
+            highlightthickness=1, highlightbackground=FIG_BORDER,
+            highlightcolor=FIG_ACCENT, font=("Segoe UI", 9, "bold"),
+        )
+        entry.pack(side=tk.RIGHT, ipady=1)
 
-        val_str.set(format_value())
+        canvas = tk.Canvas(
+            col, height=22, bg=FIG_PANEL, highlightthickness=0, bd=0,
+            cursor="hand2", takefocus=True,
+        )
+        canvas.pack(fill=tk.X)
+        hover = dragging = focused = False
+        grab_offset = 0.0
+        pad = 11
 
-        if editable:
-            value_entry = tk.Entry(
-                hdr,
-                textvariable=val_str,
-                width=7 if fmt_suffix else 5,
-                justify="right",
-                bg=FIG_INPUT,
-                fg=FIG_ACCENT,
-                insertbackground=FIG_ACCENT,
-                relief="flat",
-                highlightthickness=1,
-                highlightbackground=FIG_BORDER,
-                highlightcolor=FIG_ACCENT,
-                font=("Segoe UI", FONT_SZ, "bold"),
-            )
-            value_entry.pack(side=tk.RIGHT, ipady=1)
+        def track_position(value: float) -> float:
+            ratio = max(0.0, min(1.0, (value - start) / (end - start)))
+            return pad + ratio * max(1, canvas.winfo_width() - 2 * pad)
 
-            def parse_entry(text: str) -> float | None:
-                raw = text.strip().replace(",", ".")
-                if not raw:
-                    return None
-                if fmt_suffix and raw.upper().endswith(fmt_suffix.upper()):
-                    raw = raw[: -len(fmt_suffix)].strip()
-                try:
-                    return float(raw)
-                except ValueError:
-                    return None
-
-            def commit_entry(_event: tk.Event | None = None) -> None:
-                if syncing["entry"]:
-                    return
-                parsed = parse_entry(val_str.get())
-                if parsed is None:
-                    val_str.set(format_value())
-                    return
-                clamped = max(start, min(end, parsed))
-                if isinstance(var, tk.IntVar):
-                    var.set(int(round(clamped)))
-                else:
-                    var.set(clamped)
-                val_str.set(format_value())
-                command()
-
-            value_entry.bind("<Return>", commit_entry)
-            value_entry.bind("<FocusOut>", commit_entry)
-            value_entry.bind("<FocusIn>", lambda _e: value_entry.after_idle(lambda: value_entry.select_range(0, tk.END)))
-        else:
-            tk.Label(hdr, textvariable=val_str, bg=BG, fg=FIG_ACCENT,
-                     font=("Segoe UI", FONT_SZ, "bold"),
-                     width=6 if compact else 7, anchor="e").pack(side=tk.RIGHT)
-
-        c = tk.Canvas(col, height=CANVAS_H, bg=BG,
-                      highlightthickness=0, bd=0, cursor="hand2")
-        c.pack(fill=tk.X, pady=(1, 3 if compact else 4))
-
-        resolution = resolution if resolution is not None else (0.01 if abs(end - start) <= 10 else 1.0)
-
-        def _redraw(*_: object) -> None:
-            w = c.winfo_width()
-            if w < 6:
+        def redraw(_event: tk.Event | None = None) -> None:
+            canvas.delete("all")
+            width = canvas.winfo_width()
+            if width <= 2 * pad:
                 return
-            c.delete("all")
-            cy  = CANVAS_H // 2
-            r   = THUMB_R
-            c.create_rectangle(r, cy - TRACK_H // 2,
-                                w - r, cy + TRACK_H // 2 + 1,
-                                fill=SL_TRACK, outline="", tags="track")
-            ratio = max(0.0, min(1.0, (var.get() - start) / (end - start)))
-            tx = r + ratio * (w - 2 * r)
-            if tx > r + 1:
-                c.create_rectangle(r, cy - TRACK_H // 2,
-                                   tx, cy + TRACK_H // 2 + 1,
-                                   fill=SL_ACTIVE, outline="", tags="active")
-            c.create_oval(tx - r, cy - r, tx + r, cy + r,
-                          fill=SL_THUMB, outline=SL_THUMB_BD, width=1, tags="thumb")
+            x = track_position(var.get())
+            mid = canvas.winfo_height() / 2
+            canvas.create_line(pad, mid, width - pad, mid,
+                               fill=SL_TRACK, width=4, capstyle=tk.ROUND)
+            base = track_position(origin)
+            if abs(x - base) > 0.5:
+                canvas.create_line(base, mid, x, mid, fill=SL_ACTIVE, width=4, capstyle=tk.ROUND)
+            if start < origin < end:
+                canvas.create_oval(base - 2, mid - 2, base + 2, mid + 2,
+                                   fill=FIG_TEXT2, outline="")
+            if focused or hover or dragging:
+                canvas.create_oval(x - 9, mid - 9, x + 9, mid + 9,
+                                   fill=FIG_SEL, outline=FIG_ACCENT if focused else "")
+            radius = 6 if dragging else 7
+            canvas.create_oval(x - radius, mid - radius, x + radius, mid + radius,
+                               fill=FIG_ACCENT if dragging else SL_THUMB,
+                               outline=SL_THUMB_BD, width=1)
 
-        def _val_from_x(x: int) -> float:
-            w = c.winfo_width()
-            r = THUMB_R
-            ratio = max(0.0, min(1.0, (x - r) / max(1, w - 2 * r)))
-            raw = start + ratio * (end - start)
-            return round(raw / resolution) * resolution
+        def set_value(value: float) -> None:
+            value = max(start, min(end, round(start + round((value - start) / step) * step, 6)))
+            if value != var.get():
+                var.set(int(value) if isinstance(var, tk.IntVar) else value)
+                command()
+            value_text.set(fmt.format(var.get()))
 
-        def _set(x: int) -> None:
-            var.set(_val_from_x(x))
-            command()
+        def commit(_event: tk.Event) -> None:
+            text = value_text.get()
+            if text == fmt.format(var.get()):
+                return
+            raw = text.strip().replace(",", ".")
+            if suffix and raw.upper().endswith(suffix):
+                raw = raw[:-len(suffix)].strip()
+            try:
+                value = float(raw)
+            except ValueError:
+                value = math.nan
+            if math.isfinite(value):
+                set_value(value)
+            else:
+                value_text.set(fmt.format(var.get()))
 
-        def _on_scroll(event: tk.Event) -> None:
-            step  = resolution * (10 if event.state & 0x1 else 1)
-            delta = step if event.delta > 0 else -step
-            var.set(max(start, min(end, var.get() + delta)))
-            command()
+        def move(x: int) -> None:
+            ratio = (x - grab_offset - pad) / max(1, canvas.winfo_width() - 2 * pad)
+            set_value(start + ratio * (end - start))
 
-        def _on_var_change(*_: object) -> None:
-            syncing["entry"] = True
-            val_str.set(format_value())
-            syncing["entry"] = False
-            c.after_idle(_redraw)
+        def press(event: tk.Event) -> None:
+            nonlocal dragging, grab_offset
+            canvas.focus_set()
+            dragging = True
+            offset = event.x - track_position(var.get())
+            grab_offset = offset if abs(offset) <= 8 else 0
+            if abs(offset) > 8:
+                move(event.x)
+            redraw()
 
-        c.bind("<Configure>",     _redraw)
-        c.bind("<ButtonPress-1>", lambda e: _set(e.x))
-        c.bind("<B1-Motion>",     lambda e: _set(e.x))
-        c.bind("<MouseWheel>",    _on_scroll)
-        var.trace_add("write", _on_var_change)
+        def release(_event: tk.Event) -> None:
+            nonlocal dragging
+            dragging = False
+            redraw()
 
-        return var  # type: ignore[return-value]
+        def pointer(event: tk.Event) -> None:
+            nonlocal hover
+            hover = event.type == tk.EventType.Enter
+            redraw()
 
-    def _on_thumb_mousewheel(self, event: tk.Event) -> None:
-        if not self.thumb_canvas.winfo_exists():
-            return
-        self.thumb_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        def focus(event: tk.Event) -> None:
+            nonlocal focused
+            focused = event.type == tk.EventType.FocusIn
+            redraw()
+
+        def adjust(event: tk.Event, direction: int) -> str:
+            set_value(var.get() + direction * step * (10 if event.state & 0x1 else 1))
+            return "break"
+
+        def endpoint(value: float) -> str:
+            set_value(value)
+            return "break"
+
+        def sync(*_: object) -> None:
+            value_text.set(fmt.format(var.get()))
+            redraw()
+
+        entry.bind("<Return>", commit)
+        entry.bind("<FocusOut>", commit)
+        entry.bind("<FocusIn>", lambda _e: entry.select_range(0, tk.END))
+        canvas.bind("<Configure>", redraw)
+        canvas.bind("<Enter>", pointer)
+        canvas.bind("<Leave>", pointer)
+        canvas.bind("<FocusIn>", focus)
+        canvas.bind("<FocusOut>", focus)
+        canvas.bind("<ButtonPress-1>", press)
+        canvas.bind("<B1-Motion>", lambda e: move(e.x))
+        canvas.bind("<ButtonRelease-1>", release)
+        canvas.bind("<MouseWheel>", lambda e: adjust(e, 1 if e.delta > 0 else -1) if e.delta else "break")
+        for key, direction in (("Left", -1), ("Down", -1), ("Right", 1), ("Up", 1)):
+            canvas.bind(f"<{key}>", lambda e, d=direction: adjust(e, d))
+        canvas.bind("<Home>", lambda _e: endpoint(start))
+        canvas.bind("<End>", lambda _e: endpoint(end))
+        trace = var.trace_add("write", sync)
+        canvas.bind("<Destroy>", lambda _e: var.trace_remove("write", trace))
+        return var
+
+    def _on_thumb_mousewheel(self, event: tk.Event) -> str:
+        self._scroll_list(self.thumb_canvas, event.delta)
+        return "break"
 
     def pick_folder(self) -> None:
         folder = filedialog.askdirectory(title="Выберите папку для добавления")
@@ -3566,9 +3404,12 @@ class AutoRawGui(tk.Tk):
         if windnd is None:
             return
         try:
-            windnd.hook_dropfiles(self, func=self._enqueue_drop_files, force_unicode=True)
-            if hasattr(self, "drop_entry"):
+            if not self._root_drop_hooked:
+                windnd.hook_dropfiles(self, func=self._enqueue_drop_files, force_unicode=True)
+                self._root_drop_hooked = True
+            if not getattr(self.drop_entry, "_drop_hooked", False):
                 windnd.hook_dropfiles(self.drop_entry, func=self._enqueue_drop_files, force_unicode=True)
+                self.drop_entry._drop_hooked = True
         except Exception:
             pass
 
@@ -3906,25 +3747,38 @@ class AutoRawGui(tk.Tk):
             return
         while widget is not None:
             if widget is self._folder_list_canvas:
-                self._folder_scroll_pixels -= event.delta * 0.35
-                if self._folder_scroll_timer is None:
-                    self._advance_folder_scroll()
+                self._scroll_list(self._folder_list_canvas, event.delta)
                 return
             widget = widget.master  # type: ignore[assignment]
 
-    def _advance_folder_scroll(self) -> None:
-        self._folder_scroll_timer = None
-        canvas = self._folder_list_canvas
-        bounds = canvas.bbox("all")
-        if not bounds or bounds[3] - bounds[1] <= canvas.winfo_height():
-            self._folder_scroll_pixels = 0
+    def _scroll_list(self, canvas: tk.Canvas, delta: int) -> None:
+        if self._scroll_canvas is not canvas:
+            self._scroll_canvas = canvas
+            self._scroll_pixels = 0.0
+        self._scroll_pixels -= delta * 0.45
+        if self._scroll_timer is None:
+            self._advance_list_scroll()
+
+    def _advance_list_scroll(self) -> None:
+        self._scroll_timer = None
+        canvas = self._scroll_canvas
+        if canvas is None or not canvas.winfo_exists():
             return
-        remaining = self._folder_scroll_pixels
+        bounds = canvas.bbox("all")
+        first, last = canvas.yview()
+        remaining = self._scroll_pixels
+        if not bounds or (remaining < 0 and first <= 0) or (remaining > 0 and last >= 1):
+            self._scroll_pixels = 0
+            return
+        height = bounds[3] - bounds[1]
+        if height <= canvas.winfo_height():
+            self._scroll_pixels = 0
+            return
         step = remaining if abs(remaining) < 3 else remaining * 0.35
-        canvas.yview_moveto(canvas.yview()[0] + step / (bounds[3] - bounds[1]))
-        self._folder_scroll_pixels -= step
-        if self._folder_scroll_pixels:
-            self._folder_scroll_timer = self.after(16, self._advance_folder_scroll)
+        canvas.yview_moveto(first + step / height)
+        self._scroll_pixels -= step
+        if self._scroll_pixels:
+            self._scroll_timer = self.after(16, self._advance_list_scroll)
 
     def _folder_photo_count(self, folder: Path, state: FolderState) -> int:
         if state.image_count is not None:
@@ -3938,6 +3792,7 @@ class AutoRawGui(tk.Tk):
         row["count_lbl"].configure(bg=bg)
         row["status_lbl"].configure(bg=bg)
         row["chk"].configure(bg=bg)
+        self._draw_check(row["chk"], row["chk"]._checked)
 
     def _set_folder_row_selected(self, folder: Path | None) -> None:
         target = folder.resolve() if folder else None
@@ -4061,7 +3916,7 @@ class AutoRawGui(tk.Tk):
             bg=bg,
             tooltip_text="Галочка включает/исключает папку из экспорта",
         )
-        chk.pack(side=tk.LEFT, padx=(2, 4))
+        chk.pack(side=tk.LEFT, padx=(4, 6), pady=3)
 
         name_lbl = tk.Label(
             row_frame,
@@ -4069,7 +3924,7 @@ class AutoRawGui(tk.Tk):
             bg=bg,
             fg=FIG_TEXT,
             font=("Segoe UI", 9),
-            width=7,
+            width=12,
             anchor=tk.W,
         )
         name_lbl.pack(side=tk.LEFT)
@@ -4086,8 +3941,8 @@ class AutoRawGui(tk.Tk):
         )
         count_lbl.pack(side=tk.LEFT, padx=(0, 4))
 
-        bar_frame = tk.Frame(row_frame, bg=bg)
-        bar_frame.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        bar_frame = tk.Frame(row_frame, bg=bg, height=14)
+        bar_frame.pack_propagate(False)
 
         var = tk.DoubleVar(value=0)
         bar = ttk.Progressbar(
@@ -4108,6 +3963,7 @@ class AutoRawGui(tk.Tk):
             anchor=tk.E,
         )
         status_lbl.pack(side=tk.RIGHT, padx=(0, 2))
+        bar_frame.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
 
         click_targets = (row_frame, name_lbl, count_lbl, bar_frame, status_lbl)
         for target in click_targets:
@@ -4139,13 +3995,17 @@ class AutoRawGui(tk.Tk):
         self._folder_row_widgets.clear()
 
         if not self.root_folder:
+            tk.Label(
+                self._folder_list_inner, text="Папки ещё не добавлены",
+                bg=FIG_BG, fg=FIG_TEXT2, font=("Segoe UI", 9), anchor=tk.W,
+            ).pack(fill=tk.X, padx=4, pady=5)
             return
 
         header = tk.Frame(self._folder_list_inner, bg=FIG_BG)
         header.pack(fill=tk.X, pady=(0, 6))
         tk.Label(
             header,
-            text=f"📁 {self.root_folder.name}",
+            text=self.root_folder.name,
             bg=FIG_BG,
             fg=FIG_TEXT,
             font=("Segoe UI", 9, "bold"),
@@ -4291,7 +4151,7 @@ class AutoRawGui(tk.Tk):
         if self._thumb_reorder_busy:
             self._stop_thumb_reorder_progress()
         self.info_var.set(message)
-        self.preview.delete("all")
+        self._show_preview_empty(message)
 
     def current_frames(self) -> list[FrameState]:
         if not self.selected_folder:
@@ -4305,11 +4165,11 @@ class AutoRawGui(tk.Tk):
             if i == self.selected_index:
                 btn.configure(highlightbackground=FIG_ACCENT, highlightthickness=2, bd=0)
             else:
-                btn.configure(highlightbackground=FIG_BORDER, highlightthickness=1, bd=0)
+                btn.configure(highlightbackground=FIG_BORDER, highlightthickness=2, bd=0)
         for i, badge in enumerate(getattr(self, "thumb_badges", [])):
             if not badge.winfo_exists():
                 continue
-            badge.configure(bg=FIG_ACCENT if i == self.selected_index else FIG_BTN)
+            badge.configure(style="Selected.Badge.TButton" if i == self.selected_index else "Badge.TButton")
 
     def _frame_picker_items(self, index: int) -> list[dict[str, object]]:
         frames = self.current_frames()
@@ -4380,27 +4240,14 @@ class AutoRawGui(tk.Tk):
             progress += f" · нет кадров: {_format_missing_frames(missing)}"
         self.set_progress(self.progress_var.get(), progress)
 
-    def _make_frame_badge(self, parent: tk.Widget, index: int, state: FrameState) -> tk.Label:
-        is_selected = index == self.selected_index
-        badge = tk.Label(
-            parent,
-            text=frame_badge_text(state),
-            bg=FIG_ACCENT if is_selected else FIG_BTN,
-            fg="#ffffff",
-            font=("Segoe UI", 8, "bold"),
-            padx=4,
-            pady=1,
-            cursor="hand2",
+    def _make_frame_badge(self, parent: tk.Widget, index: int, state: FrameState) -> ttk.Button:
+        badge = ttk.Button(
+            parent, text=frame_badge_text(state), cursor="hand2",
+            style="Selected.Badge.TButton" if index == self.selected_index else "Badge.TButton",
         )
         badge._autoraw_frame_badge = True  # type: ignore[attr-defined]
-        badge.bind("<Button-1>", lambda _e, i=index, b=badge: self._show_frame_picker(i, b))
-        badge.bind("<Enter>", lambda _e, b=badge: b.configure(bg=FIG_ACCENT))
-        badge.bind(
-            "<Leave>",
-            lambda _e, b=badge, i=index: b.configure(
-                bg=FIG_ACCENT if i == self.selected_index else FIG_BTN
-            ),
-        )
+        badge.configure(command=lambda: self._show_frame_picker(index, badge))
+        badge.bind("<Return>", lambda _e: badge.invoke())
         return badge
 
     _THUMB_DRAG_THRESHOLD = 10
@@ -4531,10 +4378,10 @@ class AutoRawGui(tk.Tk):
             badge_children = badge_row.winfo_children()
             if badge_children:
                 frame_lbl = badge_children[0]
-                if isinstance(frame_lbl, tk.Label):
+                if isinstance(frame_lbl, ttk.Button):
                     frame_lbl.configure(
                         text=frame_badge_text(state),
-                        bg=FIG_ACCENT if index == self.selected_index else FIG_BTN,
+                        style="Selected.Badge.TButton" if index == self.selected_index else "Badge.TButton",
                     )
 
         if refresh_image:
@@ -4695,7 +4542,7 @@ class AutoRawGui(tk.Tk):
         self.thumbs.grid_columnconfigure(0, weight=1, uniform="thumb")
         self.thumbs.grid_columnconfigure(1, weight=1, uniform="thumb")
 
-        card_w = THUMB_SIZE[0]
+        card_w = THUMB_SIZE[0] + 8
 
         for index, state in enumerate(self.current_frames()):
             is_selected = (index == self.selected_index)
@@ -4706,7 +4553,7 @@ class AutoRawGui(tk.Tk):
             self.thumb_cards.append(card)
 
             badge_row = tk.Frame(card, bg=FIG_SURFACE)
-            badge_row.pack(fill=tk.X, pady=(0, 2))
+            badge_row.pack(fill=tk.X, padx=3, pady=(3, 2))
             frame_badge = self._make_frame_badge(badge_row, index, state)
             frame_badge.pack(side=tk.LEFT)
             self.thumb_badges.append(frame_badge)
@@ -4732,9 +4579,9 @@ class AutoRawGui(tk.Tk):
             btn = tk.Label(
                 card, image=photo, bg=FIG_SURFACE, cursor="hand2",
                 highlightbackground=FIG_ACCENT if is_selected else FIG_BORDER,
-                highlightthickness=2 if is_selected else 1,
+                highlightthickness=2,
             )
-            btn.pack()
+            btn.pack(padx=3)
             self.thumb_btns.append(btn)
             self._bind_thumb_drag(card, index)
             self._bind_thumb_drag(btn, index)
@@ -4743,7 +4590,7 @@ class AutoRawGui(tk.Tk):
                 if i != self.selected_index else None
             ))
             btn.bind("<Leave>", lambda _e, b=btn, i=index: (
-                b.configure(highlightbackground=FIG_BORDER, highlightthickness=1)
+                b.configure(highlightbackground=FIG_BORDER, highlightthickness=2)
                 if i != self.selected_index else None
             ))
 
@@ -4755,7 +4602,7 @@ class AutoRawGui(tk.Tk):
                                 font=("Segoe UI", 8), width=18, anchor="w")
             name_lbl.pack(anchor="w", pady=(2, 0))
             self._bind_thumb_drag(name_lbl, index)
-            for widget in (card, badge_row, btn, name_lbl):
+            for widget in (card, badge_row, frame_badge, btn, name_lbl):
                 widget.bind("<MouseWheel>", self._on_thumb_mousewheel)
 
         if hasattr(self, "thumb_canvas"):
@@ -4875,11 +4722,25 @@ class AutoRawGui(tk.Tk):
         self.render_preview()
 
     def _preview_display_size(self) -> tuple[int, int]:
-        scale = self.preview_workspace_scale
-        return (
-            max(1, int(PREVIEW_SIZE[0] * scale)),
-            max(1, int(PREVIEW_SIZE[1] * scale)),
-        )
+        width, height = PREVIEW_SIZE
+        view_width, view_height = self.preview.winfo_width(), self.preview.winfo_height()
+        fit = min(1.0, view_width / width, view_height / height) if min(view_width, view_height) > 1 else 1.0
+        scale = fit * self.preview_workspace_scale
+        return max(1, int(width * scale)), max(1, int(height * scale))
+
+    def _resize_preview(self, event: tk.Event) -> None:
+        self._layout_preview(event)
+        if not self.preview.find_withtag("preview-image"):
+            return
+        if self._preview_resize_job is not None:
+            self.after_cancel(self._preview_resize_job)
+        self._preview_resize_job = self.after(65, self._refit_preview)
+
+    def _refit_preview(self) -> None:
+        self._preview_resize_job = None
+        if self.preview.find_withtag("preview-image") and self.preview_photo is not None:
+            if (self.preview_photo.width(), self.preview_photo.height()) != self._preview_display_size():
+                self.render_preview()
 
     def render_preview(self) -> None:
         state = self.current()
@@ -4892,9 +4753,38 @@ class AutoRawGui(tk.Tk):
             img = apply_frame_colorcor(img, state)
         self.preview_photo = ImageTk.PhotoImage(img)
         self.preview.delete("all")
-        self.preview.create_image(0, 0, image=self.preview_photo, anchor=tk.NW)
-        self.preview.configure(scrollregion=(0, 0, display_size[0], display_size[1]))
+        self.preview.create_image(
+            0, 0, image=self.preview_photo, anchor=tk.NW, tags=("art", "preview-image"),
+        )
         self.draw_guides(state.frame)
+        self._layout_preview()
+
+    def _layout_preview(self, _event: tk.Event | None = None) -> None:
+        canvas = self.preview
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        coords = canvas.coords("preview-image")
+        if coords and self.preview_photo is not None:
+            art_width, art_height = self.preview_photo.width(), self.preview_photo.height()
+            x = max(0, (width - art_width) // 2)
+            y = max(0, (height - art_height) // 2)
+            canvas.move("art", x - coords[0], y - coords[1])
+            canvas.configure(scrollregion=(0, 0, max(width, art_width), max(height, art_height)))
+        else:
+            canvas.configure(scrollregion=(0, 0, width, height))
+            for tag, offset in (("empty-icon", -33), ("empty-title", 4), ("empty-detail", 29)):
+                if canvas.find_withtag(tag):
+                    canvas.coords(tag, width // 2, height // 2 + offset)
+            canvas.itemconfigure("empty-detail", width=max(100, width - 36))
+
+    def _show_preview_empty(self, title: str, detail: str = "") -> None:
+        canvas = self.preview
+        canvas.delete("all")
+        canvas.create_image(0, 0, image=self._ui_icons["frame"], tags="empty-icon")
+        canvas.create_text(0, 0, text=title, fill=FIG_TEXT, justify=tk.CENTER,
+                           font=("Segoe UI", 14, "bold"), tags="empty-title")
+        canvas.create_text(0, 0, text=detail, fill=FIG_TEXT2, justify=tk.CENTER,
+                           font=("Segoe UI", 9), tags="empty-detail")
+        self._layout_preview()
 
     def on_colorcor_toggle(self) -> None:
         self._sync_colorcor_switch()
@@ -4968,24 +4858,24 @@ class AutoRawGui(tk.Tk):
         if rule.x_px is not None and rule.mode == "width":
             left = rule.x_px * sx
             right = (rule.x_px + rule.target_px) * sx
-            self.preview.create_line(left, 0, left, display_h, fill=blue, width=2)
-            self.preview.create_line(right, 0, right, display_h, fill=blue, width=2)
+            self.preview.create_line(left, 0, left, display_h, fill=blue, width=2, tags="art")
+            self.preview.create_line(right, 0, right, display_h, fill=blue, width=2, tags="art")
 
         if rule.y_top_px is not None:
             y = rule.y_top_px * sy
-            self.preview.create_line(0, y, display_w, y, fill=blue, width=2)
+            self.preview.create_line(0, y, display_w, y, fill=blue, width=2, tags="art")
 
         if rule.y_bottom_px is not None:
             y = (CANVAS_SIZE[1] - rule.y_bottom_px) * sy
-            self.preview.create_line(0, y, display_w, y, fill=blue, width=2)
+            self.preview.create_line(0, y, display_w, y, fill=blue, width=2, tags="art")
 
         if frame == "06":
             cx = display_w / 2.0
             cy = display_h / 2.0
             half = 12.0 * min(sx, sy)
             red = "#ff0000"
-            self.preview.create_line(cx - half, cy, cx + half, cy, fill=red, width=2)
-            self.preview.create_line(cx, cy - half, cx, cy + half, fill=red, width=2)
+            self.preview.create_line(cx - half, cy, cx + half, cy, fill=red, width=2, tags="art")
+            self.preview.create_line(cx, cy - half, cx, cy + half, fill=red, width=2, tags="art")
 
     # ── hotkeys dialog ───────────────────────────────────────────────
     # ── image extensions for reference scanning ───────────────────────
@@ -5514,6 +5404,8 @@ class AutoRawGui(tk.Tk):
         if not hasattr(self, "ref_canvas"):
             return
         self.ref_canvas.delete("all")
+        self._displayed_etalon_path = path
+        self._ref_reset.state(["!disabled"] if path else ["disabled"])
         if not path:
             self.ref_canvas.create_text(
                 self._ref_w // 2, self._ref_h // 2 - 10,
@@ -5533,17 +5425,6 @@ class AutoRawGui(tk.Tk):
             img = ImageOps.fit(img, (self._ref_w, self._ref_h), _RESAMPLE)
             self._ref_photo = ImageTk.PhotoImage(img)
             self.ref_canvas.create_image(0, 0, image=self._ref_photo, anchor=tk.NW)
-            # Small "×" button to clear etalon
-            self.ref_canvas.create_rectangle(
-                self._ref_w - 20, 0, self._ref_w, 20,
-                fill="#404040", outline="",
-            )
-            self.ref_canvas.create_text(
-                self._ref_w - 10, 10,
-                text="×", fill="white", font=("Segoe UI", 11, "bold"),
-                tags="clear_btn",
-            )
-            self.ref_canvas.tag_bind("clear_btn", "<Button-1>", lambda _e: self._clear_etalon())
         except Exception as exc:
             self._display_etalon(None, hint=f"Ошибка: {exc}")
 
@@ -5627,7 +5508,7 @@ class AutoRawGui(tk.Tk):
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
         tk.Label(bot_frame,
                  text=f"{bot_url}  —  {'токен загружен ✓' if has_token else '⚠ токен не настроен'}",
-                 bg=FIG_PANEL, fg=FIG_ACCENT if has_token else "#ef4444",
+                 bg=FIG_PANEL, fg=FIG_ACCENT if has_token else UI["ERROR"],
                  font=("Segoe UI", 9)).pack(anchor="w", pady=(2, 0))
         tk.Label(bot_frame,
                  text=f"Добавьте {bot_url} в свою группу и скопируйте ID группы ниже.",
@@ -5711,7 +5592,7 @@ class AutoRawGui(tk.Tk):
             threading.Thread(target=_worker, daemon=True).start()
 
         # ── Test button (full width, separate row) ─────────────────
-        ttk.Button(win, text="📨  Отправить тестовое сообщение",
+        ttk.Button(win, text="Отправить тестовое сообщение",
                    command=_test).grid(row=5, column=0, columnspan=2,
                                        sticky="ew", pady=(14, 0), **pad)
 
@@ -5995,18 +5876,15 @@ class AutoRawGui(tk.Tk):
                 name = name[:10] + "…"
             tk.Label(card, text=name, bg=FIG_PANEL, fg=FIG_TEXT2, font=("Segoe UI", 7)).pack(pady=(0, 2))
 
-            rm = tk.Label(
-                card, text="×", bg=FIG_PANEL, fg="#ef4444",
-                font=("Segoe UI", 10, "bold"), cursor="hand2",
-            )
-            rm.pack(pady=(0, 2))
-
             def _remove(_e: tk.Event | None = None, idx: int = index) -> None:
                 if 0 <= idx < len(paths):
                     paths.pop(idx)
                     self._feedback_render_thumbnails(paths, photos, container, count_var)
 
-            rm.bind("<Button-1>", _remove)
+            ttk.Button(
+                card, image=self._ui_icons["close"], style="Icon.TButton",
+                command=_remove, cursor="hand2",
+            ).pack(pady=(0, 2))
         self._feedback_update_attach_label(paths, count_var)
 
     def _feedback_add_paths(
@@ -6096,7 +5974,7 @@ class AutoRawGui(tk.Tk):
         outer = tk.Frame(win, bg=FIG_BG)
         outer.pack(fill=tk.BOTH, expand=True)
         canvas = tk.Canvas(outer, bg=FIG_BG, highlightthickness=0)
-        sb = self._win11_sb(outer, orient=tk.VERTICAL, command=canvas.yview)
+        sb = ttk.Scrollbar(outer, orient=tk.VERTICAL, command=canvas.yview)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         body = tk.Frame(canvas, bg=FIG_BG)
@@ -6246,7 +6124,7 @@ class AutoRawGui(tk.Tk):
             except Exception as exc:
                 action_var.set(f"❌  {exc}")
 
-        ttk.Button(local_frame, text="📂  Загрузить файл…", command=_import_local).pack(anchor="w")
+        ttk.Button(local_frame, text="Загрузить файл…", command=_import_local).pack(anchor="w")
 
         # ── Label option ─────────────────────────────────────────────
         label_var = tk.BooleanVar(value=bool(cfg.get("outmax_label_products", False)))
@@ -6273,7 +6151,7 @@ class AutoRawGui(tk.Tk):
             font=("Segoe UI", 9), wraplength=480, justify=tk.LEFT,
         ).grid(row=5, column=0, sticky="w", pady=(8, 0), **pad)
 
-        ttk.Button(body, text="🔄  Обновить парсеры", command=_refresh).grid(
+        ttk.Button(body, text="Обновить парсеры", command=_refresh).grid(
             row=6, column=0, sticky="ew", pady=(12, 0), **pad
         )
 
@@ -6316,12 +6194,12 @@ class AutoRawGui(tk.Tk):
         """Text widget + vertical scrollbar packed inside parent."""
         frame = tk.Frame(parent, bg=FIG_BG)
         frame.pack(fill=tk.BOTH, expand=True, padx=16, pady=(8, 0))
-        sb = self._win11_sb(frame, orient=tk.VERTICAL)
+        sb = ttk.Scrollbar(frame, orient=tk.VERTICAL)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         t = tk.Text(
             frame,
             wrap=tk.WORD,
-            yscrollcommand=sb.set,
+            yscrollcommand=self._connect_scrollbar(sb),
             bg=FIG_PANEL, fg=FIG_TEXT,
             insertbackground=FIG_TEXT,
             relief="flat", borderwidth=0,
@@ -6341,7 +6219,7 @@ class AutoRawGui(tk.Tk):
         t.tag_configure("h3",   font=("Segoe UI", 10, "bold"), foreground=FIG_ACCENT,  spacing3=2, spacing1=6)
         t.tag_configure("body", font=("Segoe UI", 10),         foreground=FIG_TEXT)
         t.tag_configure("li",   font=("Segoe UI", 10),         foreground=FIG_TEXT,    lmargin1=20, lmargin2=28)
-        t.tag_configure("code", font=("Consolas", 9),          foreground="#e5c07b",   background=FIG_BG)
+        t.tag_configure("code", font=("Consolas", 9),          foreground=UI["WARNING"],   background=FIG_BG)
         t.tag_configure("bold", font=("Segoe UI", 10, "bold"), foreground=FIG_TEXT)
         t.tag_configure("dim",  font=("Segoe UI", 9),          foreground=FIG_TEXT2)
 
